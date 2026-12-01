@@ -980,7 +980,7 @@ fn base_vel(c: u8) -> f32 {
         b'x' | b'o' => 92.0,
         b'H' => 112.0,
         b'h' => 86.0,
-        b'g' => 34.0,
+        b'g' => 44.0,
         _ => 0.0,
     }
 }
@@ -999,7 +999,7 @@ impl Bar<'_> {
     }
     /// A flam: a soft grace stroke just before the main one.
     fn flam(&mut self, step: usize, piece: Piece, vel: f32) {
-        self.hit_off(step, piece, vel * 0.42, -16);
+        self.hit_off(step, piece, vel * 0.32, -26);
         self.hit(step, piece, vel);
     }
 }
@@ -1090,7 +1090,7 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
                 }
                 b'g' => {
                     if rng.chance(0.35 + perf.ghost * 0.65) && !use_stick {
-                        b.hit(s, Piece::Snare, 30.0 + 14.0 * perf.ghost);
+                        b.hit(s, Piece::Snare, 38.0 + 16.0 * perf.ghost);
                     }
                 }
                 _ => {
@@ -1109,7 +1109,7 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
                         }
                     };
                     if !use_stick && !style.clap_snare && k == b'.' && rng.chance(perf.ghost * cx * 0.4 * w) {
-                        b.hit(s, Piece::Snare, 22.0 + 14.0 * perf.ghost + rng.pm() * 5.0);
+                        b.hit(s, Piece::Snare, 34.0 + 16.0 * perf.ghost + rng.pm() * 5.0);
                     }
                 }
             }
@@ -1122,6 +1122,11 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
         let hi = (perf.hihat.var as usize + if cx > 0.8 { 1 } else { 0 }).min(4);
         let (_, _, pat) = meter_patterns(style, meter, 0, 0, hi);
         let pat = pat.as_str();
+        // big loud choruses: grunge and punk drummers ride the crash instead of the hats
+        let crash_ride = perf.cymbals.on && loud > 0.82 && perf.cymbals.var >= 2 && (style.big_snare || style.genre == "Punk");
+        // the end of a two-bar phrase gets an open-hat "bark" on the last off-beat
+        let bark = bar % 2 == 1 && perf.hat_open > 0.2 && rng.chance(perf.variation * 0.7);
+        let mut was_open = false;
         for s in 0..stop.min(n) {
             let c = feel_pattern(pat, if perf.feel == TimeFeel::Half { TimeFeel::Normal } else { perf.feel }, bar, s);
             let mut v = base_vel(c) * loud_scale * 0.85;
@@ -1129,13 +1134,30 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
                 continue;
             }
             v += rng.pm() * 6.0 * perf.humanize;
-            let open_wanted = c == b'o' && rng.chance(0.25 + perf.hat_open * 0.75);
-            let washy = loud > 0.85 && perf.hat_open > 0.6 && s % 2 == 0 && rng.chance(0.3);
+            if crash_ride {
+                if s % 2 == 0 {
+                    b.hit(s, Piece::Crash, if s % 4 == 0 { v * 0.95 } else { v * 0.7 });
+                }
+                continue;
+            }
+            if bark && s == n - 2 && s % 2 == 0 {
+                b.hit(s, Piece::HatOpen, v * 1.05);
+                was_open = true;
+                continue;
+            }
+            if was_open {
+                // the foot closes the hat: a soft "chick" under the next stroke
+                b.hit(s, Piece::HatPedal, 46.0 + 14.0 * loud);
+                was_open = false;
+            }
+            let hat_open = (perf.hat_open + (loud - 0.6).max(0.0) * 0.8).min(1.0);
+            let open_wanted = c == b'o' && rng.chance(0.25 + hat_open * 0.75);
+            let washy = loud > 0.8 && hat_open > 0.6 && s % 2 == 0 && rng.chance(0.2 + 0.4 * (loud - 0.8) / 0.2);
             if c == b'H' || c == b'h' {
                 // loose, washy half-open hats; tighten them when the hat slider is closed
-                if perf.hat_open < 0.15 {
+                if hat_open < 0.15 {
                     b.hit(s, Piece::HatClosed, v);
-                } else if perf.hat_open > 0.85 && c == b'H' && rng.chance(0.3) {
+                } else if hat_open > 0.85 && c == b'H' && rng.chance(0.3) {
                     b.hit(s, Piece::HatOpen, v);
                 } else {
                     b.hit(s, Piece::HatHalf, v);
@@ -1144,6 +1166,7 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
                 b.hit(s, Piece::HatHalf, v);
             } else if open_wanted || washy {
                 b.hit(s, Piece::HatOpen, v);
+                was_open = !washy;
             } else if c == b'o' {
                 b.hit(s, Piece::HatClosed, v);
             } else {
@@ -1192,9 +1215,24 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
     }
 
     // Accent crashes inside the section
-    let every = if perf.cymbals.var >= 4 { 2 } else { 4 };
-    if perf.cymbals.on && perf.hihat.on && perf.cymbals.var >= 3 && bar % every == 0 && bar > 0 {
-        b.hit(0, Piece::Crash, 100.0 * loud_scale);
+    // loud sections crash every bar or two, like a drummer leaning into a chorus
+    let cv = perf.cymbals.var;
+    let every = if loud > 0.8 {
+        if cv >= 2 { 1 } else { 2 }
+    } else if loud > 0.65 {
+        if cv >= 1 { 2 } else { 4 }
+    } else if cv >= 4 {
+        2
+    } else if cv >= 3 {
+        4
+    } else {
+        0
+    };
+    if perf.cymbals.on && perf.hihat.on && every > 0 && bar % every == 0 && bar > 0 && fill_from > 0 {
+        b.hit(0, Piece::Crash, (96.0 + rng.pm() * 6.0) * loud_scale);
+        if perf.kick_snare.on {
+            b.hit(0, Piece::Kick, 100.0 * loud_scale);
+        }
     }
 
     // Toms groove (higher settings)
@@ -1300,9 +1338,11 @@ const CELLS6: [[bool; 6]; 6] = [
 ];
 
 /// A fill from step `from` to the end of the bar, played the way drummers
-/// phrase them: one rhythm cell per beat, moving down the kit beat by beat,
-/// accents on the beat, and a crescendo into the next bar.
-fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize, b: &mut Bar) {
+/// phrase them: one rhythm cell per beat, travelling down the kit (snare,
+/// high, mid, floor tom), accents on the beat. `trend` is how much louder
+/// (+) or softer (-) the next section is: fills into a bigger section build
+/// hard, fills back down into a quiet one ease off.
+fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize, trend: f32, b: &mut Bar) {
     let n = meter.steps();
     let g = meter.group();
     let cx = perf.complexity;
@@ -1310,32 +1350,37 @@ fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize
     let loud_scale = 0.55 + 0.5 * loud;
     let use_toms = perf.toms.on && perf.toms.var > 0;
     let heavy = style.big_snare && loud > 0.7;
+    let build = trend > 0.15;
+    let release = trend < -0.15;
     let beats = (n - from).div_ceil(g).max(1);
-    // where the fill travels: snare first, then down the toms
-    let route: Vec<Piece> = if !use_toms {
-        vec![Piece::Snare; beats]
-    } else {
-        let all = [Piece::Snare, Piece::TomHigh, Piece::TomMid, Piece::TomFloor];
-        let skip = if beats <= 2 && rng.chance(0.5) { 1 } else { 0 };
-        (0..beats)
-            .map(|i| {
-                let k = if beats == 1 { 0 } else { skip + i * (3 - skip) / (beats - 1).max(1) };
-                all[k.min(3)]
-            })
-            .collect()
+    // where the fill travels: snare first, then down the toms across the whole fill
+    let kit = [Piece::Snare, Piece::TomHigh, Piece::TomMid, Piece::TomFloor];
+    let start_at = if !use_toms { 0 } else if rng.chance(0.3) { 1 } else { 0 };
+    let drum_at = |pos: f32| -> Piece {
+        if !use_toms {
+            Piece::Snare
+        } else {
+            kit[(start_at + (pos * (4 - start_at) as f32) as usize).min(3)]
+        }
     };
     // busier players and busier settings reach for denser cells
-    let busy = (0.25 + 0.55 * cx + 0.3 * style.fill_busy).clamp(0.0, 1.0);
-    let leave_space = rng.chance(0.25 + 0.2 * (1.0 - cx));
-    for (bi, drum) in route.iter().enumerate() {
+    let mut busy = (0.25 + 0.55 * cx + 0.3 * style.fill_busy).clamp(0.0, 1.0);
+    if build {
+        busy = (busy + 0.25).min(1.0);
+    }
+    if release {
+        busy *= 0.6;
+    }
+    let leave_space = !build && rng.chance(0.25 + 0.2 * (1.0 - cx));
+    for bi in 0..beats {
         let beat_start = from - from % g + bi * g;
-        let pick = if heavy {
+        let pick = if heavy && !build {
             // big grunge fills: straight, pounding 8ths or quarters
             if rng.chance(0.65) { 1 } else { 0 }
         } else {
             let r = (busy * 5.0 + rng.pm() * 1.4).round().clamp(0.0, 5.0) as usize;
             // the last beat builds: never sparser than the one before
-            if bi + 1 == beats { r.max(1) } else { r }
+            if bi + 1 == beats { if build { r.max(3) } else { r.max(1) } } else { r }
         };
         let cell: Vec<bool> = if g == 6 { CELLS6[pick].to_vec() } else { CELLS[pick].to_vec() };
         for (j, on) in cell.iter().enumerate() {
@@ -1348,9 +1393,16 @@ fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize
             }
             let pos = (s - from) as f32 / (n - from).max(1) as f32;
             let accent = if j == 0 { 1.0 } else { 0.84 };
-            let v = (78.0 + 36.0 * pos) * accent * loud_scale;
-            // 16th runs split between two drums: R on this drum, L on the next
-            let piece = if pick == 5 && j >= g / 2 && use_toms && bi + 1 < route.len() && rng.chance(0.5) { route[bi + 1] } else { *drum };
+            // crescendo into a bigger section, ease off into a smaller one
+            let shape = if build {
+                62.0 + 58.0 * pos
+            } else if release {
+                98.0 - 22.0 * pos
+            } else {
+                78.0 + 36.0 * pos
+            };
+            let v = shape * accent * loud_scale;
+            let piece = drum_at(pos);
             if j == 0 && rng.chance(0.12 + 0.35 * cx * style.fill_busy) {
                 b.flam(s, piece, v);
             } else {
@@ -1359,14 +1411,22 @@ fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize
             if heavy && piece == Piece::Snare && perf.toms.on && rng.chance(0.5) {
                 b.hit(s, Piece::TomFloor, v * 0.9); // snare and floor tom together
             }
-            if j == 0 || (heavy && j == g / 2) {
-                b.hit(s, Piece::Kick, 92.0 * loud_scale);
+            if j == 0 || (heavy && j == g / 2) || (build && pos > 0.5 && j % 2 == 0) {
+                b.hit(s, Piece::Kick, (82.0 + 20.0 * pos) * loud_scale);
             }
         }
     }
     if perf.hihat.on && from > 0 && from % g == 0 {
         b.hit(from, Piece::HatPedal, 50.0);
     }
+}
+
+/// Merge doubled hits: two parts of the engine (the groove, a fill, a section
+/// crash) may ask for the same drum on the same 16th. A drummer plays it once,
+/// so keep the loudest. Flam grace notes (negative offset) are kept.
+fn dedupe(hits: &mut Vec<(u8, Piece, f32, i16)>) {
+    hits.sort_by(|a, b| (a.0, a.1.idx(), a.3 < 0).cmp(&(b.0, b.1.idx(), b.3 < 0)).then(b.2.partial_cmp(&a.2).unwrap()));
+    hits.dedup_by(|later, first| later.0 == first.0 && later.1 == first.1 && (later.3 < 0) == (first.3 < 0));
 }
 
 /// Deterministic hash of an integer to -1..1.
@@ -1443,6 +1503,9 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
         let g = meter.group();
         let bar_len = meter.bar_ticks();
         let mut prev_fill = false;
+        // how much bigger (+) or smaller (-) the next and previous sections are
+        let trend = sections.get(si + 1).map(|nx| nx.perf.loudness - perf.loudness).unwrap_or(0.0);
+        let came_down = si > 0 && sections[si - 1].perf.loudness - perf.loudness > 0.15;
         for bar in 0..sec.bars {
             let mut rng = Rng::new(sec.seed ^ ((bar as u64) << 20) ^ ((style.drummer.len() as u64) << 40));
             let last = bar + 1 == sec.bars;
@@ -1458,6 +1521,10 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 } else {
                     0
                 };
+                // into a much bigger section, even a sparse drummer plays at least two beats
+                if trend > 0.25 && fill_from > n - 2 * g {
+                    fill_from = n.saturating_sub(2 * g);
+                }
             } else if !last && (bar + 1) % 4 == 0 && perf.fills > 0.5 && rng.chance((perf.fills - 0.5) * 1.6) {
                 fill_from = if perf.fills > 0.8 { n / 2 } else { n - g };
             } else if !last && (bar + 1) % 2 == 0 && perf.fills > 0.85 && rng.chance(0.4) {
@@ -1485,7 +1552,7 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 } else {
                     groove_bar(style, perf, meter, &mut rng, bar, fill_from, &mut b);
                     if fill_from < n {
-                        fill_bar(style, perf, meter, &mut rng, fill_from, &mut b);
+                        fill_bar(style, perf, meter, &mut rng, fill_from, if last { trend } else { 0.0 }, &mut b);
                     }
                     // crash at the start of a new section
                     if bar == 0 && si > 0 && perf.cymbals.on && perf.crash_entry {
@@ -1498,17 +1565,30 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 }
             }
             two_hands(&mut hits);
+            dedupe(&mut hits);
             prev_fill = fill_from < n;
             let bar_tick = start + bar * bar_len;
             for (step, piece, vel, off) in hits {
                 let s = step as u32;
-                let mut t = (bar_tick + s * STEP) as f32 + off as f32;
+                // grace notes sit a fixed ~28 ms ahead whatever the tempo
+                let off = if off < 0 { off as f32 * style.tempo / 116.0 } else { off as f32 };
+                let mut t = (bar_tick + s * STEP) as f32 + off;
                 // 6/8 already lilts in threes; swing only straight meters
                 let swung = meter != Meter::SixEight && if style.swing16 { s % 2 == 1 } else { s % 4 == 2 };
                 if swung {
                     t += perf.swing * if style.swing16 { 40.0 } else { 80.0 };
                 }
                 t += perf.push * 10.0;
+                // genre pocket: grunge and sludge drag the backbeat for weight,
+                // punk leans ahead; elsewhere loud sections rush a hair
+                let feel0 = perf.humanize.max(0.15);
+                t += match style.genre {
+                    "Grunge" => {
+                        if matches!(piece, Piece::Snare) && s % 4 == 0 { 9.0 } else { 3.0 }
+                    }
+                    "Punk" => -5.0,
+                    _ => (perf.loudness - 0.5) * 8.0,
+                } * feel0;
                 // A real drummer's pocket: hats ride a touch ahead, the backbeat
                 // sits a touch behind, and nothing lands exactly on the grid.
                 let feel = perf.humanize.max(0.15);
@@ -1526,8 +1606,8 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 }
                 // The internal clock drifts slowly ahead and behind and all
                 // four limbs move with it; then each hit is a hair off.
-                t += (smooth(who, gpos, 6.0) * 0.6 + smooth(who ^ 0xA5, gpos, 40.0)) * 12.0 * perf.humanize;
-                t += (rng.pm() + rng.pm()) * 0.5 * perf.humanize * 3.5;
+                t += (smooth(who, gpos, 6.0) * 0.6 + smooth(who ^ 0xA5, gpos, 40.0)) * 16.0 * perf.humanize;
+                t += (rng.pm() + rng.pm()) * 0.5 * perf.humanize * 5.0;
                 // dynamics: hats breathe across the bar, phrases lean into the
                 // downbeat, and the last bar builds toward the next section
                 let mut v = vel;
@@ -1538,7 +1618,9 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                     v *= 1.0 + 0.05 * dynr * hash_pm(who ^ 7, (s % 4) as i64);
                     v *= 1.0 + 0.08 * dynr * smooth(who ^ 0x33, gpos, 24.0);
                     if s % 4 != 0 && s % 2 == 0 {
-                        v *= 0.9;
+                        v *= 0.84;
+                    } else if s % 2 == 1 {
+                        v *= 0.7; // the "e" and "a" are lighter taps between the strokes
                     }
                 }
                 if piece == Piece::Kick && s as usize % g != 0 {
@@ -1547,7 +1629,7 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 }
                 if matches!(piece, Piece::Snare | Piece::SideStick) && meter.backbeats().contains(&(s as usize)) && vel > 60.0 {
                     // most drummers lean a little harder on one of the backbeats
-                    v *= 1.0 + 0.04 * hash_pm(who ^ 0x77, (s / 8) as i64);
+                    v *= 1.0 + (0.04 + 0.05 * perf.loudness) * hash_pm(who ^ 0x77, (s / 8) as i64);
                 }
                 if s == 0 && bar % 4 == 0 {
                     v *= 1.06;
@@ -1557,7 +1639,13 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 }
                 let half = (n / 2) as u32;
                 if last && s >= half {
-                    v *= 1.0 + 0.04 * ((s - half) as f32 / half as f32);
+                    let k = (s - half) as f32 / half as f32;
+                    // the groove under the fill leans toward the next section's level
+                    v *= 1.0 + (0.04 + 0.25 * trend.clamp(-0.6, 0.6)) * k;
+                }
+                if bar == 0 && came_down && (s as usize) < g {
+                    // the first beat after a big section still carries some of its weight
+                    v *= 1.12;
                 }
                 let v = 70.0 + (v - 70.0) * (0.8 + 0.4 * perf.dynamics);
                 let v = v + (rng.pm() + rng.pm()) * 0.5 * perf.humanize * 7.0 * dynr;
@@ -1671,19 +1759,21 @@ mod tests {
                         assert!(evs.windows(2).all(|w| w[0].tick <= w[1].tick));
                         assert!(evs.iter().all(|e| e.tick < end + STEP), "{} {:?}: note past the end", st.drummer, meter);
                         assert!(evs.iter().all(|e| e.vel >= 1 && e.vel <= 127));
-                        // hands: count distinct hand pieces per 16th
-                        let mut at: std::collections::HashMap<u32, Vec<u8>> = Default::default();
-                        for e in &evs {
-                            if let Some(h) = hand(e.piece) {
-                                let slot = (e.tick + STEP / 2) / STEP;
-                                let v = at.entry(slot).or_default();
-                                if !v.contains(&h) {
-                                    v.push(h);
-                                }
-                            }
+                        // hands: distinct hand pieces struck within 30 ticks of each other
+                        let hs: Vec<(u32, u8)> = evs.iter().filter_map(|e| hand(e.piece).map(|h| (e.tick, h))).collect();
+                        let mut worst = 0;
+                        for (i, &(t0, _)) in hs.iter().enumerate() {
+                            let mut v: Vec<u8> = hs[i..].iter().take_while(|x| x.0 <= t0 + 30).map(|x| x.1).collect();
+                            v.sort_unstable();
+                            v.dedup();
+                            worst = worst.max(v.len());
                         }
-                        let worst = at.values().map(|v| v.len()).max().unwrap_or(0);
                         assert!(worst <= 2, "{} {:?} x={x} y={y}: {worst} hands at once", st.drummer, meter);
+                        // no drum is struck twice at (almost) the same moment
+                        for (i, e) in evs.iter().enumerate() {
+                            let twin = evs[i + 1..].iter().take_while(|o| o.tick <= e.tick + 6).any(|o| o.piece == e.piece);
+                            assert!(!twin, "{} {:?}: {:?} doubled at tick {}", st.drummer, meter, e.piece, e.tick);
+                        }
                     }
                 }
             }

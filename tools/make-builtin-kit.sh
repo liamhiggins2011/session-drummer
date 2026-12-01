@@ -9,9 +9,9 @@ OUT=assets/kit
 rm -rf "$OUT" && mkdir -p "$OUT"
 # group  takes-per-layer  seconds
 spec=(
-  "kick_OH 4 1.2"   "snare_OH 5 1.3"   "snare2_OH 3 1.3"  "snareStick_OH 4 0.9"
-  "hihatClosed_OH 6 0.8"  "hihatSemiOpen4_OH 3 2.0"  "hihatOpen_OH 3 2.2"  "hihatFoot_OH 4 0.8"
-  "crash2_OH 3 4.0" "crash1_OH 3 4.0"  "ride2_OH 4 3.0"   "ride1Bell_OH 3 3.0"
+  "kick_OH 6 1.2"   "snare_OH 8 1.3"   "snare2_OH 8 1.3"  "snareStick_OH 4 0.9"
+  "hihatClosed_OH 6 0.8"  "hihatSemiOpen4_OH 3 2.6"  "hihatOpen_OH 3 3.0"  "hihatFoot_OH 4 0.8"
+  "crash2_OH 3 7.0" "crash1_OH 3 7.0"  "ride2_OH 4 5.0"   "ride1Bell_OH 3 4.0"
   "hiTom_OH 3 2.0"  "loTom_OH 3 2.2"   "cowbell 2 1.0"
 )
 for s in "${spec[@]}"; do

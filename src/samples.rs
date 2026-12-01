@@ -294,7 +294,7 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
             }
             if let Some(list) = list {
                 let max = match piece {
-                    Piece::Crash | Piece::Ride | Piece::RideBell => 5.0,
+                    Piece::Crash | Piece::Ride | Piece::RideBell => 8.0,
                     Piece::HatOpen | Piece::HatHalf | Piece::TomFloor | Piece::TomMid | Piece::TomHigh => 2.5,
                     _ => 1.6,
                 };
@@ -459,18 +459,35 @@ pub struct SVoice {
     pan: f32,
     send: f32,
     choke: f32,
+    choke_rate: f32,
     pub open_hat: bool,
     pub group: u8,
+    /// Which physical drum or cymbal this is (piece, and which of two crashes).
+    pub kind: u16,
 }
 
 impl SVoice {
+    /// The foot closes the hat: gone in a few tens of milliseconds.
     pub fn choke(&mut self) {
+        if self.choke == 0.0 || self.choke_rate < 40.0 {
+            self.choke = self.choke.max(1.0);
+            self.choke_rate = 40.0; // ~25 ms: the cymbals clamp shut, not a mute button
+        }
+    }
+    /// The open hat is struck again: the old ring blends into the new one.
+    pub fn choke_soft(&mut self) {
+        self.choke_with(7.0);
+    }
+    /// The same cymbal is struck again: its old ring is absorbed into the new
+    /// one instead of piling up on top of it.
+    pub fn choke_with(&mut self, rate: f32) {
         if self.choke == 0.0 {
             self.choke = 1.0;
+            self.choke_rate = rate;
         }
     }
     pub fn done(&self) -> bool {
-        self.pos as usize + 1 >= self.s.frames || self.choke > 2000.0
+        self.pos as usize + 1 >= self.s.frames || (self.choke > 0.0 && self.choke * self.choke_rate > 180_000.0)
     }
     pub fn next(&mut self, out_sr: f32) -> (f32, f32, f32) {
         let i = self.pos as usize;
@@ -485,7 +502,7 @@ impl SVoice {
         let mut g = self.gain / 32768.0;
         if self.choke > 0.0 {
             self.choke += 1.0;
-            g *= (-(self.choke / out_sr) * 90.0).exp();
+            g *= (-(self.choke / out_sr) * self.choke_rate).exp();
         }
         let (l, r) = (l * g, r * g);
         let l2 = l * (1.0 - self.pan).min(1.0);
@@ -508,7 +525,9 @@ pub fn voice(kit: &SampleKit, piece: Piece, vel: u8, rnd: f32, last: &mut [usize
             _ => false,
         };
     let layers = if use_alt { alt } else { &kit.pieces[piece.idx()] };
-    layer_voice(layers, piece, vel, rnd, last, kit.pitch[piece.idx()] * pitch, width)
+    let mut sv = layer_voice(layers, piece, vel, rnd, last, kit.pitch[piece.idx()] * pitch, width)?;
+    sv.kind += use_alt as u16;
+    Some(sv)
 }
 
 /// Play one hit from a set of velocity layers.
@@ -553,7 +572,9 @@ pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut
         pan,
         send,
         choke: 0.0,
+        choke_rate: 90.0,
         open_hat: matches!(piece, Piece::HatOpen | Piece::HatHalf),
         group: piece.group() as u8,
+        kind: piece.idx() as u16 * 2,
     })
 }

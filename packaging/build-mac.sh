@@ -32,8 +32,8 @@ for ext in vst3 clap; do
     <key>CFBundleDisplayName</key><string>Session Drummer</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
     <key>CFBundleSignature</key><string>????</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleVersion</key><string>0.2.0</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
   </dict>

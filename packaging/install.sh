@@ -29,7 +29,8 @@ install -m755 "target/compat/bundled/Session Drummer.clap" "$HOME/.clap/Session 
 ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 pkg="dist/session-drummer-$ver-linux-x86_64"
 rm -rf "$pkg" && mkdir -p "$pkg"
-cp target/release/session-drummer packaging/session-drummer.svg packaging/session-drummer.desktop assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt "$pkg/"
+# the portable app is the glibc-2.35 build from the container, like the plug-ins
+cp target/compat/release/session-drummer packaging/session-drummer.svg packaging/session-drummer.desktop assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt "$pkg/"
 cp -r "target/compat/bundled/Session Drummer.vst3" "target/compat/bundled/Session Drummer.clap" "$pkg/"
 (cd dist && rm -f "$(basename "$pkg").tar.gz" && tar czf "$(basename "$pkg").tar.gz" "$(basename "$pkg")")
 echo "Installed. Portable package: $pkg.tar.gz"

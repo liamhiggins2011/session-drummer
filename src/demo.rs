@@ -17,7 +17,16 @@ pub fn song_for(st: &Style) -> Vec<Section> {
             "Bridge" => 2,
             _ => 5,
         };
+        // the preset gives the drummer's character; the section keeps its own
+        // level, so every demo has a quiet verse and a loud chorus
+        let loud = sec.perf.loudness;
         apply_preset(&mut sec.perf, &st.presets[i]);
+        let pl = sec.perf.loudness;
+        sec.perf.loudness = match i {
+            0 => loud.min(pl),
+            1 => loud.max(pl),
+            _ => loud,
+        };
     }
     sections
 }
@@ -32,15 +41,20 @@ pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
                 continue;
             }
         }
-        // verse + chorus + bridge, with the meter each section has
+        // verse, chorus, verse, then a one-bar band stop so the kit rings out
         let mut sections: Vec<Section> = song_for(st).into_iter().skip(1).take(3).collect();
+        let mut end = sections[1].clone();
+        end.name = "End".into();
+        end.bars = 1;
+        end.perf.ending = Ending::Stop;
+        sections.push(end);
         for s in sections.iter_mut() {
             s.meter = meter;
         }
         let evs = render_song(st, &sections);
         let end = song_ticks(&sections);
         let tpsec = st.tempo as f64 / 60.0 * PPQ as f64; // ticks per second
-        let total = ((end as f64 / tpsec) + 2.5) * sr as f64;
+        let total = ((end as f64 / tpsec) + 7.0) * sr as f64;
         let mut k = crate::synth::Kit::new();
         k.samples = Some(kit.clone());
         k.big = st.big_snare;

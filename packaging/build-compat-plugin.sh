@@ -13,4 +13,4 @@ podman run --rm \
     apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       pkg-config libx11-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libx11-xcb-dev \
       libxcb-dri2-0-dev libgl-dev libxrandr-dev libxi-dev libwayland-dev libxkbcommon-dev libasound2-dev >/dev/null
-    cargo xtask bundle session_drummer_plugin --release'
+    cargo xtask bundle session_drummer_plugin --release && cargo build --release -p session-drummer'

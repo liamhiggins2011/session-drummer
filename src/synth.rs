@@ -65,7 +65,7 @@ pub const ERAS: [Era; 7] = [
         kick_f0: 130.0, kick_f1: 52.0, kick_decay: 9.0, kick_click: 0.5,
         snare_tune: 190.0, snare_decay: 13.0, snare_wires: 1.0, snare_body: 0.55,
         tom_tune: 0.95, tom_decay: 8.0, hat_bright: 1.0, cym_decay: 1.6,
-        room: 0.22, room_size: 0.55, gated: false, drive: 0.2, lp_hz: 14000.0, width: 0.9, variation: 0.025,
+        room: 0.3, room_size: 0.58, gated: false, drive: 0.2, lp_hz: 14000.0, width: 0.9, variation: 0.025,
     },
     Era {
         name: "00s",
@@ -402,19 +402,117 @@ pub struct Kit {
     gate: f32,
     tone_l: [f32; 2],
     tone_r: [f32; 2],
+    bus: Bus,
+}
+
+/// RBJ biquad, stereo.
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+    z: [[f32; 2]; 2],
+}
+
+impl Biquad {
+    fn shelf(sr: f32, f: f32, db: f32, high: bool) -> Biquad {
+        let a = 10f32.powf(db / 40.0);
+        let w = TAU * f / sr;
+        let (sn, cs) = w.sin_cos();
+        let al = sn / 2.0 * 2f32.sqrt();
+        let sa = 2.0 * a.sqrt() * al;
+        let (b0, b1, b2, a0, a1, a2) = if high {
+            (a * ((a + 1.0) + (a - 1.0) * cs + sa), -2.0 * a * ((a - 1.0) + (a + 1.0) * cs), a * ((a + 1.0) + (a - 1.0) * cs - sa), (a + 1.0) - (a - 1.0) * cs + sa, 2.0 * ((a - 1.0) - (a + 1.0) * cs), (a + 1.0) - (a - 1.0) * cs - sa)
+        } else {
+            (a * ((a + 1.0) - (a - 1.0) * cs + sa), 2.0 * a * ((a - 1.0) - (a + 1.0) * cs), a * ((a + 1.0) - (a - 1.0) * cs - sa), (a + 1.0) + (a - 1.0) * cs + sa, -2.0 * ((a - 1.0) + (a + 1.0) * cs), (a + 1.0) + (a - 1.0) * cs - sa)
+        };
+        Biquad { b: [b0 / a0, b1 / a0, b2 / a0], a: [a1 / a0, a2 / a0], z: [[0.0; 2]; 2] }
+    }
+    fn peak(sr: f32, f: f32, db: f32, q: f32) -> Biquad {
+        let a = 10f32.powf(db / 40.0);
+        let w = TAU * f / sr;
+        let (sn, cs) = w.sin_cos();
+        let al = sn / (2.0 * q);
+        let a0 = 1.0 + al / a;
+        Biquad { b: [(1.0 + al * a) / a0, -2.0 * cs / a0, (1.0 - al * a) / a0], a: [-2.0 * cs / a0, (1.0 - al / a) / a0], z: [[0.0; 2]; 2] }
+    }
+    fn run(&mut self, ch: usize, x: f32) -> f32 {
+        let z = &mut self.z[ch];
+        let y = self.b[0] * x + z[0];
+        z[0] = self.b[1] * x - self.a[0] * y + z[1];
+        z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+/// The mix engineer's part: kick and snare EQ, then a glue compressor and a
+/// soft limiter on the whole kit so it sits at a record-like level.
+#[derive(Default)]
+struct Bus {
+    sr: f32,
+    kick: [Biquad; 2],
+    snare: [Biquad; 2],
+    env: f32,
+    gain: f32,
+}
+
+impl Bus {
+    fn prepare(&mut self, sr: f32) {
+        if self.sr != sr {
+            self.sr = sr;
+            // kick: weight in the sub, a little beater click
+            self.kick = [Biquad::shelf(sr, 70.0, 5.0, false), Biquad::peak(sr, 3500.0, 2.5, 1.2)];
+            // snare: body and crack
+            self.snare = [Biquad::peak(sr, 210.0, 3.0, 1.0), Biquad::shelf(sr, 5000.0, 3.5, true)];
+            self.gain = 1.0;
+        }
+    }
+    fn group(&mut self, g: usize, ch: usize, x: f32) -> f32 {
+        match g {
+            0 => {
+                let y = self.kick[0].run(ch, x);
+                self.kick[1].run(ch, y)
+            }
+            1 => {
+                let y = self.snare[0].run(ch, x);
+                self.snare[1].run(ch, y)
+            }
+            _ => x,
+        }
+    }
+    /// Glue compression (4:1 above about -20 dBFS, quick attack, slow
+    /// release), make-up gain, then a soft ceiling just under full scale.
+    fn master(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let x = l.abs().max(r.abs());
+        let att = 1.0 - (-1.0 / (0.004 * self.sr)).exp();
+        let rel = 1.0 - (-1.0 / (0.16 * self.sr)).exp();
+        self.env += (x - self.env) * if x > self.env { att } else { rel };
+        let thr = 0.1;
+        let target = if self.env > thr { (thr * (self.env / thr).powf(1.0 / 4.0)) / self.env } else { 1.0 };
+        self.gain += (target - self.gain) * 0.02;
+        let make_up = 3.6;
+        let ceil = 0.94;
+        let sc = |v: f32| ceil * (v / ceil).tanh();
+        (sc(l * self.gain * make_up), sc(r * self.gain * make_up))
+    }
 }
 
 impl Kit {
     pub fn new() -> Kit {
-        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, hat_mode: 0, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2] }
+        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, hat_mode: 0, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default() }
     }
     pub fn trigger(&mut self, piece: Piece, vel: u8, kit: usize, era: usize) {
-        if matches!(piece, Piece::HatClosed | Piece::HatPedal | Piece::HatHalf | Piece::HatOpen) {
+        if matches!(piece, Piece::HatClosed | Piece::HatPedal) {
+            // the hat closes: open ringing stops
             for v in self.voices.iter_mut().filter(|v| v.is_open_hat()) {
                 v.choke();
             }
             for v in self.svoices.iter_mut().filter(|v| v.open_hat) {
                 v.choke();
+            }
+        } else if matches!(piece, Piece::HatHalf | Piece::HatOpen) {
+            // struck open again: the wash keeps going, the old ring fades into the new
+            for v in self.svoices.iter_mut().filter(|v| v.open_hat) {
+                v.choke_soft();
             }
         }
         if self.voices.len() >= 64 {
@@ -445,6 +543,13 @@ impl Kit {
                 }
                 .clamp(0.88, 1.1);
                 if let Some(sv) = crate::samples::voice(&sk, piece, vel, rnd, &mut self.last, pitch, e.width, self.big) {
+                    if matches!(piece, Piece::Crash | Piece::Ride | Piece::RideBell) {
+                        // re-striking a ringing cymbal: one wash, not a growing pile of copies
+                        let rate = if piece == Piece::Crash { 3.0 } else { 5.0 };
+                        for v in self.svoices.iter_mut().filter(|v| v.kind == sv.kind || (piece != Piece::Crash && v.kind / 2 == sv.kind / 2)) {
+                            v.choke_with(rate);
+                        }
+                    }
                     if matches!(piece, Piece::Snare | Piece::TomHigh | Piece::TomMid | Piece::TomFloor) {
                         self.gate = 1.0;
                     }
@@ -484,6 +589,8 @@ impl Kit {
     pub fn next(&mut self, sr: f32, era: usize) -> (f32, f32) {
         let e = ERAS[era.min(ERAS.len() - 1)];
         let n = self.noise();
+        self.bus.prepare(sr);
+        let mut eq = [(0.0f32, 0.0f32); 2];
         let mut l = 0.0;
         let mut r = 0.0;
         let mut send = 0.0;
@@ -498,20 +605,37 @@ impl Kit {
         }
         for v in self.voices.iter_mut() {
             let (a, b, s) = v.next(sr, n);
-            let g = gains[v.piece.group()];
-            l += a * g.0;
-            r += b * g.1;
+            let gi = v.piece.group();
+            let g = gains[gi];
+            if gi < 2 {
+                eq[gi].0 += a * g.0;
+                eq[gi].1 += b * g.1;
+            } else {
+                l += a * g.0;
+                r += b * g.1;
+            }
             send += s * g.2;
         }
         self.voices.retain(|v| !v.done());
         for v in self.svoices.iter_mut() {
             let (a, b, s) = v.next(sr);
-            let g = gains[v.group as usize];
-            l += a * g.0;
-            r += b * g.1;
+            let gi = v.group as usize;
+            let g = gains[gi];
+            if gi < 2 {
+                eq[gi].0 += a * g.0;
+                eq[gi].1 += b * g.1;
+            } else {
+                l += a * g.0;
+                r += b * g.1;
+            }
             send += s * g.2;
         }
         self.svoices.retain(|v| !v.done());
+        // kick and snare through their own EQ, once per sample
+        for (gi, (a, b)) in eq.into_iter().enumerate() {
+            l += self.bus.group(gi, 0, a);
+            r += self.bus.group(gi, 1, b);
+        }
         // room / gated reverb
         let room = self.room.get_or_insert_with(|| Room::new(sr));
         let (mut rl, mut rr) = room.process(send * 0.5, e.room_size);
@@ -541,6 +665,6 @@ impl Kit {
         self.tone_l[1] += a * (self.tone_l[0] - self.tone_l[1]);
         self.tone_r[0] += a * (r - self.tone_r[0]);
         self.tone_r[1] += a * (self.tone_r[0] - self.tone_r[1]);
-        (self.tone_l[1], self.tone_r[1])
+        self.bus.master(self.tone_l[1], self.tone_r[1])
     }
 }
