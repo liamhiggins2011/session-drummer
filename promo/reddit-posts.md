@@ -1,6 +1,6 @@
 # Session Drummer: Reddit posts
 
-Images are in this folder. Use `banner.png` as the main image, then `features.png` and `daws.png` in a gallery post. Replace `<LINK>` with the GitHub Releases page.
+Images are in this folder. Use `banner.png` as the main image, then `features.png` and `daws.png` in a gallery post. Replace `https://github.com/liamhiggins2011/session-drummer/releases/latest` with the GitHub Releases page.
 
 Every post says the project was built with AI. Leave that line in. It's what keeps these posts within the rules where AI is allowed, and hiding it is what gets accounts banned.
 
@@ -22,9 +22,9 @@ How the build went:
 - The fiddliest part was Linux packaging. Flatpak DAWs ship an older glibc and refused the first plug-in build, so we rebuilt it against an older Debian.
 - The grooves are invented from scratch. I described how a drummer should play and Claude turned that into pattern rules.
 
-Free and open source (GPL): <LINK>
+Free and open source (GPL): https://github.com/liamhiggins2011/session-drummer/releases/latest
 
-I'd like to hear whether it sounds like a person or a drum machine to you.
+The Mac and Windows builds haven't been tried on real hardware yet, so reports from those systems are very welcome. I'd also like to hear whether it sounds like a person or a drum machine to you.
 
 ---
 
@@ -41,7 +41,7 @@ Logic Pro has a "Drummer" track that plays a realistic part for your song. Nothi
 
 I built it with an AI coding assistant (Claude). The ideas, the drummer personalities and the testing are mine. Claude wrote most of the code.
 
-Download and source: <LINK>
+Download and source: https://github.com/liamhiggins2011/session-drummer/releases/latest
 
 Feedback on the grooves would help most. Is the playing too busy, too stiff, or about right?
 
@@ -59,7 +59,7 @@ Things that surprised me:
 - Plug-in formats are a mess. Some DAWs load only effects, some Flatpak DAWs need an older glibc, and the Mac build has to be signed before Apple Silicon will run it. Every one of those turned up as a bug and got fixed.
 - Getting it to sound human was the hard part. Ghost notes, pushing and pulling the beat, and changing a bar here and there made more difference than the samples did.
 
-Free/open source: <LINK>
+Free/open source: https://github.com/liamhiggins2011/session-drummer/releases/latest
 
 ---
 
@@ -76,7 +76,7 @@ I wanted a virtual session drummer that runs natively on Linux, so I built one.
 - There's also an FX version for hosts that only take effects.
 - No LV2 yet, because the framework (nih-plug) doesn't support it.
 
-Disclosure: I wrote it with Claude (an AI coding assistant). It's GPL, so the source is all there to check: <LINK>
+Disclosure: I wrote it with Claude (an AI coding assistant). It's GPL, so the source is all there to check: https://github.com/liamhiggins2011/session-drummer/releases/latest
 
 I've tested it most on Fedora. Reports from Reaper, Ardour and Bitwig users would help.
 
@@ -97,7 +97,7 @@ Check the rules first, and use the weekly self-promo thread if the sub has one:
 Don't post:
 - r/opensource: since October 24, 2026 it bans projects made with AI, and violators can be permanently banned. It also requires projects to be at least a year old with multiple contributors.
 - r/WeAreTheMusicMakers: its rules reportedly say "If you post anything AI related you will be banned."
-- r/ableton: reportedly has a "No AI" rule and bans self-promotion. Let your friend mention it there if he likes it, rather than posting it yourself.
+- r/ableton: reportedly has a "No AI" rule and bans self-promotion. Let your friend mention it there if they like it, rather than posting it yourself.
 - r/audioengineering: no self-promotion.
 
 Space the posts out (one or two a day) instead of posting everywhere at once. Reddit's spam filter flags the same link posted to many subs in a short time.
