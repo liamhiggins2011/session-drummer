@@ -1,0 +1,65 @@
+//! Standard MIDI File export (type 0, channel 10, General MIDI drum notes).
+
+use crate::groove::{Ev, Meter, PPQ};
+
+fn vlq(out: &mut Vec<u8>, mut v: u32) {
+    let mut buf = [0u8; 5];
+    let mut i = 4;
+    buf[i] = (v & 0x7F) as u8;
+    v >>= 7;
+    while v > 0 {
+        i -= 1;
+        buf[i] = ((v & 0x7F) as u8) | 0x80;
+        v >>= 7;
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+pub fn write(events: &[Ev], range: (u32, u32), tempo: f32, name: &str, meters: &[(u32, Meter)]) -> Vec<u8> {
+    // (tick, order, bytes)  order: time signatures, then note-offs, then note-ons at the same tick
+    let mut msgs: Vec<(u32, u8, Vec<u8>)> = Vec::new();
+    for &(t, m) in meters.iter().filter(|m| m.0 > 0) {
+        let (num, den) = m.midi();
+        msgs.push((t, 0, vec![0xFF, 0x58, 0x04, num, den, if m == Meter::SixEight { 36 } else { 24 }, 8]));
+    }
+    for e in events.iter().filter(|e| e.tick >= range.0 && e.tick < range.1) {
+        let t = e.tick - range.0;
+        let n = e.piece.note();
+        msgs.push((t, 2, vec![0x99, n, e.vel]));
+        msgs.push((t + PPQ / 8, 1, vec![0x89, n, 0]));
+    }
+    msgs.sort_by_key(|m| (m.0, m.1));
+
+    let mut trk = Vec::new();
+    // track name
+    trk.extend_from_slice(&[0x00, 0xFF, 0x03]);
+    vlq(&mut trk, name.len() as u32);
+    trk.extend_from_slice(name.as_bytes());
+    // tempo
+    let us = (60_000_000.0 / tempo.max(1.0)) as u32;
+    trk.extend_from_slice(&[0x00, 0xFF, 0x51, 0x03, (us >> 16) as u8, (us >> 8) as u8, us as u8]);
+    // time signature at the start
+    let m0 = meters.first().map(|m| m.1).unwrap_or_default();
+    let (num, den) = m0.midi();
+    trk.extend_from_slice(&[0x00, 0xFF, 0x58, 0x04, num, den, if m0 == Meter::SixEight { 36 } else { 24 }, 8]);
+    let mut last = 0;
+    for (t, _, b) in &msgs {
+        vlq(&mut trk, t - last);
+        last = *t;
+        trk.extend_from_slice(b);
+    }
+    let end = range.1 - range.0;
+    vlq(&mut trk, end.saturating_sub(last));
+    trk.extend_from_slice(&[0xFF, 0x2F, 0x00]);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"MThd");
+    out.extend_from_slice(&6u32.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(&(PPQ as u16).to_be_bytes());
+    out.extend_from_slice(b"MTrk");
+    out.extend_from_slice(&(trk.len() as u32).to_be_bytes());
+    out.extend_from_slice(&trk);
+    out
+}

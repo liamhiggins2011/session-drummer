@@ -1,0 +1,1249 @@
+//! The Session Drummer window, shared by the standalone app and the plug-in editor.
+
+use crate::engine::{self, Engine, MidiMsg, PortChoice};
+use crate::groove::*;
+use crate::{midifile, samples, synth};
+use crate::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use std::sync::Arc;
+use std::time::Duration;
+
+const BG: Color32 = Color32::from_rgb(0x26, 0x26, 0x29);
+const PANEL: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x21);
+const CARD: Color32 = Color32::from_rgb(0x32, 0x32, 0x36);
+const LINE: Color32 = Color32::from_rgb(0x44, 0x44, 0x4a);
+const TEXT: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xea);
+const DIM: Color32 = Color32::from_rgb(0x98, 0x98, 0xa0);
+const ACCENT: Color32 = Color32::from_rgb(0xf2, 0xc1, 0x3d);
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum LoopMode {
+    Section,
+    Song,
+}
+
+const SECTION_NAMES: [&str; 8] = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Breakdown", "Solo", "Outro"];
+
+pub struct App {
+    pub engine: Engine,
+    style: usize,
+    genre: usize,
+    pub sections: Vec<Section>,
+    rendered_for: Option<(usize, Vec<Section>)>,
+    pub events: Arc<Vec<Ev>>,
+    sel: usize,
+    pub tempo: f32,
+    loop_mode: LoopMode,
+    ports: Vec<String>,
+    port: PortChoice,
+    status: String,
+    pub shot: Option<String>,
+    sample_status: std::sync::Arc<std::sync::Mutex<String>>,
+    hat_file: Option<std::path::PathBuf>,
+    pub frames: u32,
+    pub shot_sent: bool,
+    mixer_view: bool,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Saved {
+    pub drummer: String,
+    pub sections: Vec<Section>,
+    pub sel: usize,
+    pub tempo: f32,
+    pub loop_mode: LoopMode,
+    pub loop_on: bool,
+    pub kit: usize,
+    pub era: usize,
+    pub volume: f32,
+    pub sound_on: bool,
+    pub midi_on: bool,
+    pub follow_host: bool,
+    #[serde(default)]
+    pub hat_mode: u8,
+    #[serde(default)]
+    pub hat_file: Option<String>,
+    #[serde(default)]
+    pub mix: Option<[synth::Channel; 6]>,
+}
+
+pub fn default_song(style: &Style) -> Vec<Section> {
+    let mk = |name: &str, bars: u32, x: f32, y: f32, fills: f32, cym: u8, seed: u64, f: &dyn Fn(&mut Perf)| {
+        let mut perf = Perf::for_style(style);
+        perf.complexity = x;
+        perf.loudness = y;
+        perf.fills = fills;
+        perf.cymbals.var = cym.max(perf.cymbals.var);
+        f(&mut perf);
+        Section { name: name.into(), bars, perf, seed, meter: Meter::Four }
+    };
+    vec![
+        mk("Intro", 4, 0.3, 0.4, 0.3, 0, 11, &|_| {}),
+        mk("Verse", 8, 0.45, 0.5, 0.4, 1, 22, &|_| {}),
+        mk("Chorus", 8, 0.6, 0.85, 0.55, 3, 33, &|p| p.perc.on = true),
+        mk("Verse", 8, 0.5, 0.55, 0.45, 1, 44, &|_| {}),
+        mk("Chorus", 8, 0.65, 0.9, 0.6, 3, 55, &|p| p.perc.on = true),
+        mk("Bridge", 4, 0.35, 0.45, 0.5, 1, 66, &|p| p.feel = TimeFeel::Half),
+        mk("Outro", 4, 0.7, 0.95, 0.95, 4, 77, &|_| {}),
+    ]
+}
+
+impl App {
+    pub fn new(engine: Engine, shot: Option<String>) -> App {
+        // decode the built-in hi-hat now, not on the audio thread
+        let _ = samples::builtin_closed_hat();
+        // start with the heavy grunge drummer and a quiet-verse / loud-chorus song
+        let style = STYLES.iter().position(|s| s.drummer == "Rhett").unwrap_or(0);
+        let mut sections = default_song(&STYLES[style]);
+        let pr = &STYLES[style].presets;
+        for sec in sections.iter_mut() {
+            let i = match sec.name.as_str() {
+                "Intro" => 3,
+                "Verse" => 0,
+                "Chorus" => 1,
+                "Bridge" => 2,
+                _ => 5,
+            };
+            apply_preset(&mut sec.perf, &pr[i]);
+            if sec.name == "Outro" {
+                sec.perf.ending = Ending::Stop;
+            }
+        }
+        let port = if shot.is_none() && cfg!(unix) && !engine::PLUGIN { PortChoice::Virtual } else { PortChoice::Off };
+        if !engine::PLUGIN {
+            let _ = engine.midi.send(MidiMsg::SetPort(port.clone()));
+        }
+        let mut app = App {
+            engine,
+            style,
+            genre: GENRES.iter().position(|g| *g == STYLES[style].genre).unwrap_or(0),
+            sections,
+            rendered_for: None,
+            events: Arc::new(Vec::new()),
+            sel: 1,
+            tempo: STYLES[style].tempo,
+            loop_mode: LoopMode::Section,
+            ports: if shot.is_none() && !engine::PLUGIN { engine::list_ports() } else { Vec::new() },
+            port,
+            status: String::new(),
+            shot,
+            sample_status: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+            hat_file: None,
+            frames: 0,
+            shot_sent: false,
+            mixer_view: false,
+        };
+        // screenshots of the mixer page (`SESSION_DRUMMER_VIEW=mixer --screenshot …`)
+        app.mixer_view = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "mixer").unwrap_or(false);
+        if engine::PLUGIN {
+            // inside a DAW the drummer plays the arrangement along with the
+            // timeline, once through, instead of looping one section
+            app.loop_mode = LoopMode::Song;
+            app.engine.shared.lock().unwrap().loop_on = false;
+        }
+        app.sync();
+        // the folder the user chose last time, otherwise the kit built into the program
+        app.load_samples(samples::find_default());
+        app
+    }
+
+    /// Everything needed to bring the drummer back exactly as it was (saved in DAW projects).
+    pub fn save(&self) -> Saved {
+        let sh = self.engine.shared.lock().unwrap();
+        Saved {
+            drummer: self.st().drummer.to_string(),
+            sections: self.sections.clone(),
+            sel: self.sel,
+            tempo: self.tempo,
+            loop_mode: self.loop_mode,
+            loop_on: sh.loop_on,
+            kit: sh.kit,
+            era: sh.era,
+            volume: sh.volume,
+            sound_on: sh.sound_on,
+            midi_on: sh.midi_on,
+            follow_host: sh.follow_host,
+            hat_mode: sh.hat_mode,
+            hat_file: self.hat_file.as_ref().map(|p| p.display().to_string()),
+            mix: Some(sh.mix),
+        }
+    }
+
+    pub fn restore(&mut self, s: &Saved) {
+        if s.sections.is_empty() {
+            return;
+        }
+        if let Some(i) = STYLES.iter().position(|st| st.drummer == s.drummer) {
+            self.style = i;
+            self.genre = GENRES.iter().position(|g| *g == STYLES[i].genre).unwrap_or(0);
+        }
+        self.sections = s.sections.clone();
+        self.sel = s.sel.min(self.sections.len() - 1);
+        self.tempo = s.tempo;
+        self.loop_mode = s.loop_mode;
+        {
+            let mut sh = self.engine.shared.lock().unwrap();
+            sh.loop_on = s.loop_on;
+            sh.kit = s.kit.min(synth::KITS.len() - 1);
+            sh.era = s.era.min(synth::ERAS.len() - 1);
+            sh.volume = s.volume;
+            sh.sound_on = s.sound_on;
+            sh.midi_on = s.midi_on;
+            sh.follow_host = s.follow_host;
+            if let Some(m) = s.mix {
+                sh.mix = m;
+            }
+        }
+        let file = s.hat_file.as_ref().map(std::path::PathBuf::from);
+        self.set_hat(s.hat_mode, file);
+        self.sync();
+    }
+
+    /// Re-render notes and push them to the player (used when no window is open).
+    pub fn refresh(&mut self) {
+        self.sync();
+    }
+
+    /// Choose where the closed hi-hat sound comes from.
+    fn set_hat(&mut self, mode: u8, file: Option<std::path::PathBuf>) {
+        let mut mode = mode.min(samples::HAT_CUSTOM);
+        let layers = match mode {
+            samples::HAT_BUILTIN => Some(samples::builtin_closed_hat()),
+            samples::HAT_CUSTOM => match file.as_deref().map(samples::load_one_shot) {
+                Some(Ok(l)) => {
+                    self.hat_file = file;
+                    Some(l)
+                }
+                Some(Err(e)) => {
+                    self.status = format!("Couldn't use that hi-hat sample: {e}");
+                    mode = self.engine.shared.lock().unwrap().hat_mode;
+                    return self.set_hat(if mode == samples::HAT_CUSTOM { samples::HAT_KIT } else { mode }, None);
+                }
+                None => return,
+            },
+            _ => None,
+        };
+        let mut sh = self.engine.shared.lock().unwrap();
+        sh.hat_mode = mode;
+        sh.hat_layers = layers;
+    }
+
+    /// Load a folder of drum recordings, or the built-in kit with `None`.
+    fn load_samples(&mut self, folder: Option<std::path::PathBuf>) {
+        let status = self.sample_status.clone();
+        let shared = self.engine.shared.clone();
+        *status.lock().unwrap() = match &folder {
+            Some(f) => format!("Loading drum recordings from {}…", f.display()),
+            None => "Loading the built-in kit…".into(),
+        };
+        std::thread::spawn(move || {
+            let res = match &folder {
+                Some(f) => samples::load(f).map(Arc::new),
+                None => samples::builtin(),
+            };
+            match res {
+                Ok(kit) => {
+                    *status.lock().unwrap() = format!("{} · {} drums · {} recordings", kit.name, kit.drums, kit.files);
+                    match &folder {
+                        Some(f) => samples::remember(f),
+                        None => samples::forget(),
+                    }
+                    shared.lock().unwrap().samples = Some(kit);
+                }
+                Err(e) => {
+                    let what = folder.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "the built-in kit".into());
+                    *status.lock().unwrap() = format!("Couldn't use {what}: {e}");
+                    // a broken folder: fall back to the kit that always works
+                    if folder.is_some() {
+                        if let Ok(kit) = samples::builtin() {
+                            shared.lock().unwrap().samples = Some(kit);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn st(&self) -> &'static Style {
+        &STYLES[self.style]
+    }
+
+    fn range(&self) -> (u32, u32) {
+        match self.loop_mode {
+            LoopMode::Section => section_range(&self.sections, self.sel),
+            LoopMode::Song => (0, song_ticks(&self.sections)),
+        }
+    }
+
+    /// Re-render notes when anything changed, and push settings to the engine.
+    fn sync(&mut self) {
+        let key = (self.style, self.sections.clone());
+        if self.rendered_for.as_ref() != Some(&key) {
+            self.events = Arc::new(render_song(self.st(), &self.sections));
+            self.rendered_for = Some(key);
+        }
+        let range = self.range();
+        let mut sh = self.engine.shared.lock().unwrap();
+        if let (true, Some(t)) = (sh.follow_host, sh.host_tempo) {
+            self.tempo = t;
+        }
+        if !Arc::ptr_eq(&sh.events, &self.events) {
+            sh.events = self.events.clone();
+        }
+        sh.tempo = self.tempo;
+        sh.big = self.st().big_snare;
+        if sh.range != range {
+            sh.range = range;
+            if sh.pos < range.0 as f64 || sh.pos >= range.1 as f64 {
+                sh.seek = Some(range.0 as f64);
+            }
+        }
+    }
+
+    fn set_style(&mut self, i: usize) {
+        self.style = i;
+        let s = &STYLES[i];
+        for sec in self.sections.iter_mut() {
+            sec.perf.swing = s.swing;
+            sec.perf.perc_kind = s.perc;
+            sec.perf.hihat.on = !s.ride_default;
+            if s.ride_default {
+                sec.perf.cymbals.on = true;
+            }
+        }
+        self.engine.shared.lock().unwrap().kit = s.kit;
+    }
+
+    fn toggle_play(&mut self) {
+        let range = self.range();
+        let mut sh = self.engine.shared.lock().unwrap();
+        sh.playing = !sh.playing;
+        if sh.playing {
+            if sh.pos < range.0 as f64 || sh.pos >= range.1 as f64 {
+                sh.seek = Some(range.0 as f64);
+            }
+        } else {
+            let _ = self.engine.midi.send(MidiMsg::AllOff);
+        }
+    }
+
+    fn export(&mut self, whole: bool, quick: bool) {
+        let range = if whole { (0, song_ticks(&self.sections)) } else { section_range(&self.sections, self.sel) };
+        let what = if whole { "Song".to_string() } else { self.sections[self.sel].name.clone() };
+        let name = format!("{} - {} - {} bpm.mid", self.st().drummer, what, self.tempo.round());
+        let bytes = midifile::write(&self.events, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range));
+        let path = if quick {
+            let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
+            let dir = std::path::Path::new(&home).join("Music").join("Session Drummer");
+            let _ = std::fs::create_dir_all(&dir);
+            Some(dir.join(name))
+        } else {
+            rfd::FileDialog::new().set_file_name(&name).add_filter("MIDI file", &["mid"]).save_file()
+        };
+        if let Some(p) = path {
+            self.status = match std::fs::write(&p, bytes) {
+                Ok(_) => format!("Saved {} — drag it onto a drum track in your DAW", p.display()),
+                Err(e) => format!("Couldn't save: {e}"),
+            };
+        }
+    }
+
+    pub fn draw(&mut self, ctx: &egui::Context) {
+        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+            self.toggle_play();
+        }
+        let (playing, pos, clock, last_hit, audio_ok, level) = {
+            let sh = self.engine.shared.lock().unwrap();
+            (sh.playing, sh.pos, sh.clock, sh.last_hit, sh.audio_ok, sh.level)
+        };
+
+        // ---------- transport ----------
+        egui::TopBottomPanel::top("transport")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 10)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                    logo(ui.painter(), r);
+                    ui.label(egui::RichText::new("Session Drummer").size(19.0).strong().color(TEXT));
+                    ui.add_space(18.0);
+                    let label = if playing { "■  Stop" } else { "▶  Play" };
+                    let b = egui::Button::new(egui::RichText::new(label).size(15.0).strong().color(if playing { Color32::BLACK } else { TEXT }))
+                        .fill(if playing { ACCENT } else { CARD })
+                        .min_size(Vec2::new(96.0, 30.0));
+                    if ui.add(b).on_hover_text("Space bar also works").clicked() {
+                        self.toggle_play();
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Loop").color(DIM));
+                    ui.selectable_value(&mut self.loop_mode, LoopMode::Section, "Section");
+                    ui.selectable_value(&mut self.loop_mode, LoopMode::Song, "Whole song");
+                    let mut loop_on = self.engine.shared.lock().unwrap().loop_on;
+                    if ui.checkbox(&mut loop_on, "Repeat").changed() {
+                        self.engine.shared.lock().unwrap().loop_on = loop_on;
+                    }
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new("Tempo").color(DIM));
+                    let host = { let sh = self.engine.shared.lock().unwrap(); sh.follow_host && sh.host_tempo.is_some() };
+                    if host {
+                        ui.label(egui::RichText::new(format!("{:.0} bpm", self.tempo)).color(TEXT)).on_hover_text("Following the host's tempo");
+                    } else {
+                        ui.add(egui::DragValue::new(&mut self.tempo).range(40.0..=240.0).speed(0.5).suffix(" bpm").fixed_decimals(0));
+                    }
+                    // bar.beat, counting through sections of any time signature
+                    let (si, sbar, bstart, m) = locate(&self.sections, pos as u32);
+                    let bar = self.sections[..si].iter().map(|s| s.bars).sum::<u32>() + sbar + 1;
+                    let beat_len = if m == Meter::SixEight { PPQ / 2 } else { PPQ };
+                    let beat = ((pos - bstart as f64).max(0.0) / beat_len as f64) as u32 + 1;
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(format!("{bar:>3}.{beat}")).monospace().size(16.0).color(ACCENT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut sh = self.engine.shared.lock().unwrap();
+                        meter(ui, level);
+                        ui.add(egui::Slider::new(&mut sh.volume, 0.0..=1.5).show_value(false)).on_hover_text("Volume of the built-in kit");
+                        ui.checkbox(&mut sh.sound_on, "Built-in sound");
+                        let mut kit = sh.kit;
+                        egui::ComboBox::from_id_salt("kit").selected_text(synth::KITS[kit]).show_ui(ui, |ui| {
+                            for (i, k) in synth::KITS.iter().enumerate() {
+                                ui.selectable_value(&mut kit, i, *k);
+                            }
+                        });
+                        sh.kit = kit;
+                        if !audio_ok && self.shot.is_none() {
+                            ui.label(egui::RichText::new("no sound card").color(Color32::from_rgb(230, 120, 90)));
+                        }
+                    });
+                });
+            });
+
+        // ---------- song timeline ----------
+        egui::TopBottomPanel::top("timeline")
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8)))
+            .show(ctx, |ui| self.timeline(ui, pos, playing));
+
+        // ---------- bottom: getting it into a DAW ----------
+        egui::TopBottomPanel::bottom("daw")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 9)))
+            .show(ctx, |ui| self.daw_bar(ui));
+
+        // ---------- library ----------
+        egui::SidePanel::left("library")
+            .exact_width(290.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
+            .show(ctx, |ui| self.library(ui));
+
+        // ---------- kit ----------
+        egui::SidePanel::right("kit")
+            .exact_width(392.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
+            .show(ctx, |ui| self.kit_panel(ui, clock, &last_hit));
+
+        // ---------- performance editor ----------
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)))
+            .show(ctx, |ui| self.editor(ui, pos, playing));
+
+        self.sync();
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    fn timeline(&mut self, ui: &mut egui::Ui, pos: f64, playing: bool) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("SONG").small().strong().color(DIM));
+            ui.label(egui::RichText::new(format!("{} bars", self.sections.iter().map(|s| s.bars).sum::<u32>())).small().color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Remove").clicked() && self.sections.len() > 1 {
+                    self.sections.remove(self.sel);
+                    self.sel = self.sel.min(self.sections.len() - 1);
+                }
+                if ui.small_button("▶ Move").clicked() && self.sel + 1 < self.sections.len() {
+                    self.sections.swap(self.sel, self.sel + 1);
+                    self.sel += 1;
+                }
+                if ui.small_button("◀ Move").clicked() && self.sel > 0 {
+                    self.sections.swap(self.sel, self.sel - 1);
+                    self.sel -= 1;
+                }
+                if ui.small_button("＋ Add section").clicked() {
+                    let mut s = self.sections[self.sel].clone();
+                    s.seed = s.seed.wrapping_mul(31).wrapping_add(7);
+                    self.sections.insert(self.sel + 1, s);
+                    self.sel += 1;
+                }
+            });
+        });
+        let total = song_ticks(&self.sections).max(1) as f32;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 6.0, PANEL);
+        let c = self.st().color;
+        let col = Color32::from_rgb(c[0], c[1], c[2]);
+        let mut x = rect.left();
+        for (i, s) in self.sections.iter().enumerate() {
+            let w = rect.width() * s.ticks() as f32 / total;
+            let r = Rect::from_min_size(Pos2::new(x + 1.5, rect.top() + 3.0), Vec2::new(w - 3.0, rect.height() - 6.0));
+            let selected = i == self.sel;
+            let fill = if selected { col } else { col.gamma_multiply(0.45) };
+            p.rect_filled(r, 5.0, fill);
+            if selected {
+                p.rect_stroke(r, 5.0, Stroke::new(2.0_f32, Color32::WHITE), StrokeKind::Inside);
+            }
+            // little energy curve: loudness
+            let h = (r.height() - 22.0) * s.perf.loudness;
+            p.rect_filled(Rect::from_min_size(Pos2::new(r.left() + 6.0, r.bottom() - 5.0 - h.max(2.0)), Vec2::new(4.0, h.max(2.0))), 1.0, Color32::from_black_alpha(90));
+            let tc = if selected { Color32::BLACK } else { TEXT };
+            p.text(Pos2::new(r.left() + 14.0, r.top() + 10.0), Align2::LEFT_CENTER, &s.name, FontId::proportional(13.0), tc);
+            p.text(Pos2::new(r.left() + 14.0, r.top() + 27.0), Align2::LEFT_CENTER, format!("{} bars", s.bars), FontId::proportional(11.0), tc.gamma_multiply(0.8));
+            if resp.clicked() {
+                if let Some(mp) = resp.interact_pointer_pos() {
+                    if r.contains(mp) {
+                        self.sel = i;
+                        if !playing {
+                            let (a, _) = section_range(&self.sections, i);
+                            self.engine.shared.lock().unwrap().seek = Some(a as f64);
+                        }
+                    }
+                }
+            }
+            x += w;
+        }
+        let px = rect.left() + rect.width() * pos as f32 / total;
+        p.line_segment([Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())], Stroke::new(2.0_f32, ACCENT));
+    }
+
+    fn library(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("DRUMMERS").small().strong().color(DIM));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (i, g) in GENRES.iter().enumerate() {
+                if ui.selectable_label(self.genre == i, *g).clicked() {
+                    self.genre = i;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let genre = GENRES[self.genre];
+        let mut pick = None;
+        for (i, s) in STYLES.iter().enumerate().filter(|(_, s)| s.genre == genre) {
+            let selected = i == self.style;
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(r, 8.0, if selected { CARD } else if resp.hovered() { Color32::from_rgb(0x2a, 0x2a, 0x2e) } else { PANEL });
+            if selected {
+                p.rect_stroke(r, 8.0, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+            }
+            avatar(p, Pos2::new(r.left() + 30.0, r.center().y), 21.0, s);
+            p.text(Pos2::new(r.left() + 60.0, r.top() + 19.0), Align2::LEFT_CENTER, s.drummer, FontId::proportional(16.0), TEXT);
+            p.text(Pos2::new(r.left() + 60.0, r.top() + 39.0), Align2::LEFT_CENTER, s.tag, FontId::proportional(12.0), DIM);
+            if resp.clicked() {
+                pick = Some(i);
+            }
+            ui.add_space(4.0);
+        }
+        if let Some(i) = pick {
+            self.set_style(i);
+        }
+        let s = self.st();
+        ui.add_space(6.0);
+        egui::Frame::new().fill(CARD).corner_radius(8.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(s.drummer).strong().color(TEXT));
+                ui.label(egui::RichText::new(format!("· {}", s.genre)).color(DIM));
+            });
+            ui.label(egui::RichText::new(s.blurb).color(DIM).size(12.5));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("Plays best around {} bpm", s.tempo)).small().color(DIM));
+                if ui.small_button("Use").clicked() {
+                    self.tempo = s.tempo;
+                }
+            });
+        });
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new("PRESETS — apply to the selected section").small().strong().color(DIM));
+        ui.add_space(4.0);
+        let mut apply = None;
+        egui::Grid::new("presets").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+            for (i, pr) in s.presets.iter().enumerate() {
+                let b = egui::Button::new(egui::RichText::new(pr.name).size(12.5)).min_size(Vec2::new(127.0, 30.0)).fill(CARD);
+                if ui.add(b).clicked() {
+                    apply = Some(*pr);
+                }
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        if let Some(pr) = apply {
+            apply_preset(&mut self.sections[self.sel].perf, &pr);
+        }
+        ui.add_space(10.0);
+        if ui.button("Apply this section's settings to every section").clicked() {
+            let perf = self.sections[self.sel].perf.clone();
+            for s in self.sections.iter_mut() {
+                s.perf = perf.clone();
+            }
+        }
+    }
+
+    fn editor(&mut self, ui: &mut egui::Ui, pos: f64, playing: bool) {
+        let sel = self.sel;
+        ui.horizontal(|ui| {
+            let sec = &mut self.sections[sel];
+            egui::ComboBox::from_id_salt("secname").selected_text(egui::RichText::new(&sec.name).size(17.0).strong()).show_ui(ui, |ui| {
+                for n in SECTION_NAMES {
+                    if ui.selectable_label(sec.name == n, n).clicked() {
+                        sec.name = n.to_string();
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Length").color(DIM));
+            ui.add(egui::DragValue::new(&mut sec.bars).range(1..=64).suffix(" bars"));
+            ui.add_space(6.0);
+            egui::ComboBox::from_id_salt("meter")
+                .width(54.0)
+                .selected_text(sec.meter.label())
+                .show_ui(ui, |ui| {
+                    for m in Meter::ALL {
+                        ui.selectable_value(&mut sec.meter, m, m.label());
+                    }
+                })
+                .response
+                .on_hover_text("Time signature of this section");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("🎲  New take").on_hover_text("Same settings, a fresh performance").clicked() {
+                    sec.seed = sec.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            let perf = &mut self.sections[sel].perf;
+            ui.checkbox(&mut perf.crash_entry, "Crash on entry").on_hover_text("Hit a crash and kick on the first beat of this section");
+            ui.checkbox(&mut perf.count_in, "Count-in").on_hover_text("The first bar is four stick clicks");
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Ending").color(DIM));
+            ui.selectable_value(&mut perf.ending, Ending::Fill, "Fill into next");
+            ui.selectable_value(&mut perf.ending, Ending::Stop, "Stop hit");
+        });
+        ui.add_space(10.0);
+
+        let avail = ui.available_size();
+        let pad = (avail.y - 200.0).min(avail.x - 330.0).clamp(220.0, 380.0);
+        ui.horizontal(|ui| {
+            let perf = &mut self.sections[sel].perf;
+            xy_pad(ui, pad, &mut perf.complexity, &mut perf.loudness);
+            ui.add_space(14.0);
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                knob(ui, &mut perf.fills, "Fills", 74.0);
+                ui.add_space(12.0);
+                knob(ui, &mut perf.swing, "Swing", 74.0);
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new("Feel").small().color(DIM));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut perf.feel, TimeFeel::Half, "½");
+                    ui.selectable_value(&mut perf.feel, TimeFeel::Normal, "1×");
+                    ui.selectable_value(&mut perf.feel, TimeFeel::Double, "2×");
+                });
+            });
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("DETAILS").small().strong().color(DIM));
+                ui.add_space(4.0);
+                slider_row(ui, "Push / Pull", &mut perf.push, -1.0..=1.0, "Laid back", "Pushed");
+                slider_row(ui, "Ghost notes", &mut perf.ghost, 0.0..=1.0, "Few", "Many");
+                slider_row(ui, "Hi-hat", &mut perf.hat_open, 0.0..=1.0, "Closed", "Open");
+                slider_row(ui, "Humanize", &mut perf.humanize, 0.0..=1.0, "Tight", "Loose");
+                slider_row(ui, "Bar variation", &mut perf.variation, 0.0..=1.0, "Steady", "Restless");
+                slider_row(ui, "Dynamics", &mut perf.dynamics, 0.0..=1.0, "Even", "Wild");
+            });
+        });
+        ui.add_space(12.0);
+        // pattern view of the bar under the playhead
+        let (a, b) = section_range(&self.sections, sel);
+        let meter = self.sections[sel].meter;
+        let bl = meter.bar_ticks();
+        let bar_start = if playing && pos >= a as f64 && pos < b as f64 { a + ((pos as u32 - a) / bl) * bl } else { a };
+        let bar_no = (bar_start - a) / bl + 1;
+        ui.label(egui::RichText::new(format!("PATTERN — {} bar {}", self.sections[sel].name, bar_no)).small().strong().color(DIM));
+        ui.add_space(3.0);
+        pattern_view(ui, &self.events, bar_start, meter, if playing { Some(pos) } else { None });
+    }
+
+    fn kit_panel(&mut self, ui: &mut egui::Ui, clock: f64, last_hit: &[f64; NPIECE]) {
+        ui.label(egui::RichText::new("DRUM SOUNDS").small().strong().color(DIM));
+        ui.add_space(3.0);
+        {
+            let (kit, loaded) = {
+                let sh = self.engine.shared.lock().unwrap();
+                (sh.kit, sh.samples.as_ref().map(|k| k.name.clone()))
+            };
+            let status = self.sample_status.lock().unwrap().clone();
+            ui.horizontal(|ui| {
+                let dot = if loaded.is_some() { Color32::from_rgb(110, 210, 120) } else { Color32::from_rgb(230, 170, 70) };
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.5, dot);
+                ui.add(egui::Label::new(egui::RichText::new(status).small().color(TEXT)).truncate());
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Choose sample folder…").on_hover_text("Any folder of drum WAV or FLAC files; drums are recognised from the file names").clicked() {
+                    if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                        self.load_samples(Some(f));
+                        self.engine.shared.lock().unwrap().kit = 0;
+                    }
+                }
+                let builtin = loaded.as_deref() == Some(samples::BUILTIN_NAME);
+                if loaded.is_some() && !builtin && ui.button("Use built-in kit").on_hover_text("The real drum kit that comes with Session Drummer").clicked() {
+                    self.load_samples(None);
+                    self.engine.shared.lock().unwrap().kit = 0;
+                }
+                if loaded.is_some() && kit != 0 && ui.button("Use recorded kit").clicked() {
+                    self.engine.shared.lock().unwrap().kit = 0;
+                }
+            });
+            if loaded.as_deref().map(|n| n.contains("Salamander")).unwrap_or(false) {
+                let from = if loaded.as_deref() == Some(samples::BUILTIN_NAME) { "built in" } else { "from your sample folder" };
+                ui.label(egui::RichText::new(format!("Salamander Drumkit by Alexander Holm (CC BY-SA 3.0), {from}")).small().color(DIM));
+            }
+            // closed hi-hat source
+            let mode = self.engine.shared.lock().unwrap().hat_mode;
+            let mut pick = mode;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Closed hi-hat").color(TEXT));
+                let shown = if mode == samples::HAT_CUSTOM {
+                    self.hat_file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| samples::HAT_SOURCES[3].into())
+                } else {
+                    samples::HAT_SOURCES[mode as usize].to_string()
+                };
+                egui::ComboBox::from_id_salt("hat_src").width(170.0).selected_text(shown).show_ui(ui, |ui| {
+                    for (i, n) in samples::HAT_SOURCES.iter().enumerate() {
+                        let label = if i == 3 { "Your own sample…" } else { n };
+                        ui.selectable_value(&mut pick, i as u8, label);
+                    }
+                })
+                .response
+                .on_hover_text("Kit's own: the hats in your sample folder. Built-in recording: real closed hats that come with Session Drummer (Salamander Drumkit by Alexander Holm, CC BY-SA 3.0). Synth: the synthesized hat. Your own sample: any WAV or FLAC file.");
+                if ui.small_button("▶").on_hover_text("Hear the closed hi-hat").clicked() {
+                    self.engine.shared.lock().unwrap().audition.push((Piece::HatClosed, 100));
+                }
+            });
+            if pick != mode {
+                if pick == samples::HAT_CUSTOM {
+                    if let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac"]).pick_file() {
+                        self.set_hat(pick, Some(f));
+                    }
+                } else {
+                    self.set_hat(pick, None);
+                }
+                self.engine.shared.lock().unwrap().audition.push((Piece::HatClosed, 100));
+            }
+        }
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("SOUND ERA — how the built-in kit is tuned, recorded and mixed").small().strong().color(DIM));
+        ui.add_space(3.0);
+        {
+            let mut sh = self.engine.shared.lock().unwrap();
+            let mut era = sh.era;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (i, e) in synth::ERAS.iter().enumerate() {
+                    let on = era == i;
+                    let b = egui::Button::new(egui::RichText::new(e.name).strong().color(if on { Color32::BLACK } else { TEXT }))
+                        .fill(if on { ACCENT } else { CARD })
+                        .min_size(Vec2::new(48.0, 26.0));
+                    if ui.add(b).on_hover_text(e.blurb).clicked() {
+                        era = i;
+                        sh.audition.push((Piece::Snare, 110));
+                    }
+                }
+            });
+            ui.label(egui::RichText::new(synth::ERAS[era].blurb).small().color(DIM));
+            sh.era = era;
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let t = if self.mixer_view { "MIXER — level, pan, mute and solo per drum" } else { "KIT — click a drum to turn it on or off" };
+            ui.label(egui::RichText::new(t).small().strong().color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (label, on) in [("Mixer", true), ("Kit", false)] {
+                    let sel = self.mixer_view == on;
+                    let b = egui::Button::new(egui::RichText::new(label).small().strong().color(if sel { Color32::BLACK } else { TEXT })).fill(if sel { ACCENT } else { CARD });
+                    if ui.add(b).clicked() {
+                        self.mixer_view = on;
+                    }
+                }
+            });
+        });
+        ui.add_space(4.0);
+        if self.mixer_view {
+            self.mixer(ui);
+            return;
+        }
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 196.0), Sense::click());
+        let perf_snapshot = self.sections[self.sel].perf.clone();
+        let clicked = draw_kit(ui.painter(), rect, &perf_snapshot, clock, last_hit, resp.interact_pointer_pos().filter(|_| resp.clicked()));
+        if let Some(group) = clicked {
+            let perf = &mut self.sections[self.sel].perf;
+            let (part, piece) = match group {
+                0 => (&mut perf.kick_snare, Piece::Snare),
+                1 => (&mut perf.hihat, Piece::HatClosed),
+                2 => (&mut perf.cymbals, Piece::Crash),
+                3 => (&mut perf.toms, Piece::TomMid),
+                _ => (&mut perf.perc, Piece::Tambourine),
+            };
+            part.on = !part.on;
+            if part.on {
+                let piece = if group == 4 {
+                    match perf.perc_kind {
+                        PercKind::Tambourine => Piece::Tambourine,
+                        PercKind::Shaker => Piece::Shaker,
+                        PercKind::Clap => Piece::Clap,
+                        PercKind::Cowbell => Piece::Cowbell,
+                        PercKind::Congas => Piece::CongaHi,
+                    }
+                } else {
+                    piece
+                };
+                self.engine.shared.lock().unwrap().audition.push((piece, 100));
+            }
+        }
+        ui.add_space(10.0);
+        let perf = &mut self.sections[self.sel].perf;
+        egui::Frame::new().fill(CARD).corner_radius(8.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            part_row(ui, "Percussion", &mut perf.perc, |_| {});
+            ui.horizontal(|ui| {
+                ui.add_space(44.0);
+                ui.label(egui::RichText::new("plays").small().color(DIM));
+                egui::ComboBox::from_id_salt("perc").width(110.0).selected_text(perf.perc_kind.label()).show_ui(ui, |ui| {
+                    for k in PercKind::ALL {
+                        ui.selectable_value(&mut perf.perc_kind, k, k.label());
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            part_row(ui, if perf.hihat.on { "Cymbals" } else { "Cymbals / Ride" }, &mut perf.cymbals, |_| {});
+            part_row(ui, "Toms", &mut perf.toms, |_| {});
+            part_row(ui, "Hi-Hat", &mut perf.hihat, |_| {});
+            part_row(ui, "Kick & Snare", &mut perf.kick_snare, |_| {});
+        });
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Each slider picks a pattern from simple (left) to busy (right). Turn the hi-hat off and the drummer keeps time on the ride.")
+                .small()
+                .color(DIM),
+        );
+    }
+
+    fn mixer(&mut self, ui: &mut egui::Ui) {
+        // work on a copy so the audio thread never waits for the drawing
+        let mut mix = self.engine.shared.lock().unwrap().mix;
+        let mut audition_now = None;
+        let audition = [Piece::Kick, Piece::Snare, Piece::TomMid, Piece::HatClosed, Piece::Crash, Piece::Tambourine];
+        egui::Frame::new().fill(CARD).corner_radius(8.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (i, name) in GROUPS.iter().enumerate() {
+                let mut ch = mix[i];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let r = ui.allocate_ui_with_layout(Vec2::new(78.0, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(78.0);
+                        ui.add(egui::Label::new(egui::RichText::new(*name).color(TEXT)).sense(Sense::click()))
+                    });
+                    if r.inner.on_hover_text("Click to hear it").clicked() {
+                        audition_now = Some(audition[i]);
+                    }
+                    for (label, flag, col) in [("M", &mut ch.mute, Color32::from_rgb(230, 110, 90)), ("S", &mut ch.solo, ACCENT)] {
+                        let b = egui::Button::new(egui::RichText::new(label).small().strong().color(if *flag { Color32::BLACK } else { DIM }))
+                            .fill(if *flag { col } else { BG })
+                            .min_size(Vec2::new(22.0, 20.0));
+                        if ui.add(b).on_hover_text(if label == "M" { "Mute" } else { "Solo: hear only soloed drums" }).clicked() {
+                            *flag = !*flag;
+                        }
+                    }
+                    ui.spacing_mut().slider_width = 118.0;
+                    ui.add(egui::Slider::new(&mut ch.vol, 0.0..=1.5).show_value(false)).on_hover_text(format!("Level {:+.1} dB", 20.0 * (ch.vol * ch.vol).max(1e-4).log10()));
+                    ui.spacing_mut().slider_width = 64.0;
+                    ui.add(egui::Slider::new(&mut ch.pan, -1.0..=1.0).show_value(false)).on_hover_text("Pan: left / right");
+                    let p = ch.pan;
+                    let txt = if p.abs() < 0.05 { "C".to_string() } else if p < 0.0 { format!("L{:.0}", -p * 100.0) } else { format!("R{:.0}", p * 100.0) };
+                    ui.label(egui::RichText::new(txt).small().color(DIM));
+                });
+                mix[i] = ch;
+                ui.add_space(2.0);
+            }
+            ui.add_space(4.0);
+            if ui.button("Reset mixer").clicked() {
+                mix = [synth::Channel::default(); 6];
+            }
+        });
+        {
+            let mut sh = self.engine.shared.lock().unwrap();
+            sh.mix = mix;
+            if let Some(p) = audition_now {
+                sh.audition.push((p, 105));
+            }
+        }
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("The mixer changes the sound only. MIDI out stays the same, so another drum plug-in gets the full performance.").small().color(DIM));
+    }
+
+    fn daw_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("USE IN ANY DAW").small().strong().color(ACCENT));
+            ui.add_space(6.0);
+            if ui.button("Save section as MIDI…").clicked() {
+                self.export(false, false);
+            }
+            if ui.button("Save whole song as MIDI…").clicked() {
+                self.export(true, false);
+            }
+            if ui.button("Quick save to Music folder").on_hover_text("Saves the whole song to Music / Session Drummer").clicked() {
+                self.export(true, true);
+            }
+            ui.separator();
+            if engine::PLUGIN {
+                let mut sh = self.engine.shared.lock().unwrap();
+                ui.checkbox(&mut sh.follow_host, "Follow host transport")
+                    .on_hover_text("Play/stop, position and tempo come from your DAW. Untick to jam on your own.");
+                ui.checkbox(&mut sh.midi_on, "Send MIDI to host")
+                    .on_hover_text("Route this plug-in's MIDI output to any drum instrument");
+            } else {
+                ui.label(egui::RichText::new("Live MIDI out").color(DIM));
+                let label = match &self.port {
+                    PortChoice::Off => "Off".to_string(),
+                    PortChoice::Virtual => "Session Drummer Out (virtual)".to_string(),
+                    PortChoice::Port(n) => n.clone(),
+                };
+                let mut choice = self.port.clone();
+                let r = egui::ComboBox::from_id_salt("port").width(220.0).selected_text(label).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice, PortChoice::Off, "Off");
+                    if cfg!(unix) {
+                        ui.selectable_value(&mut choice, PortChoice::Virtual, "Session Drummer Out (virtual)");
+                    }
+                    for p in &self.ports {
+                        ui.selectable_value(&mut choice, PortChoice::Port(p.clone()), p);
+                    }
+                });
+                if r.response.clicked() {
+                    self.ports = engine::list_ports();
+                }
+                if choice != self.port {
+                    self.port = choice.clone();
+                    let _ = self.engine.midi.send(MidiMsg::SetPort(choice));
+                }
+}
+        });
+        let midi = if engine::PLUGIN {
+            "MIDI out: to the host (channel 10)".to_string()
+        } else {
+            self.engine.midi_status.lock().unwrap().clone()
+        };
+        let msg = if self.status.is_empty() { midi } else { format!("{}    ·    {}", self.status, midi) };
+        ui.label(egui::RichText::new(msg).small().color(DIM));
+        ui.label(egui::RichText::new("Notes use the General MIDI drum layout (kick 36, snare 38, hi-hat 42…) on channel 10, so any drum plug-in plays them.").small().color(DIM));
+    }
+}
+
+
+// ---------------- widgets ----------------
+
+fn logo(p: &egui::Painter, r: Rect) {
+    p.circle_filled(r.center(), r.width() / 2.0, ACCENT);
+    p.circle_stroke(r.center(), r.width() / 2.0 - 5.0, Stroke::new(2.0_f32, PANEL));
+    let c = r.center();
+    p.line_segment([c + Vec2::new(-7.0, -8.0), c + Vec2::new(5.0, 6.0)], Stroke::new(2.5_f32, PANEL));
+    p.line_segment([c + Vec2::new(7.0, -8.0), c + Vec2::new(-5.0, 6.0)], Stroke::new(2.5_f32, PANEL));
+}
+
+fn meter(ui: &mut egui::Ui, level: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(10.0, 26.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 2.0, CARD);
+    let h = r.height() * level.clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_max(Pos2::new(r.left(), r.bottom() - h), r.max), 2.0, Color32::from_rgb(110, 210, 120));
+}
+
+fn avatar(p: &egui::Painter, c: Pos2, r: f32, s: &Style) {
+    let col = Color32::from_rgb(s.color[0], s.color[1], s.color[2]);
+    p.circle_filled(c, r, col);
+    p.circle_filled(c + Vec2::new(0.0, -r * 0.22), r * 0.36, col.gamma_multiply(0.55).to_opaque());
+    // shoulders
+    let pts = (0..=16)
+        .map(|i| {
+            let a = std::f32::consts::PI * (i as f32 / 16.0);
+            c + Vec2::new(-a.cos() * r * 0.62, r * 0.78 - a.sin() * r * 0.42)
+        })
+        .collect::<Vec<_>>();
+    p.add(egui::Shape::convex_polygon(pts, col.gamma_multiply(0.55).to_opaque(), Stroke::NONE));
+    p.text(c + Vec2::new(r * 0.72, r * 0.72), Align2::CENTER_CENTER, &s.drummer[..1], FontId::proportional(11.0), Color32::WHITE);
+}
+
+fn xy_pad(ui: &mut egui::Ui, size: f32, x: &mut f32, y: &mut f32) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+    if let Some(mp) = resp.interact_pointer_pos() {
+        if resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on() {
+            *x = ((mp.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            *y = (1.0 - (mp.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        }
+    }
+    let p = ui.painter_at(rect);
+    // warm gradient: brighter toward loud + complex
+    let n = 12;
+    for i in 0..n {
+        for j in 0..n {
+            let fx = (i as f32 + 0.5) / n as f32;
+            let fy = 1.0 - (j as f32 + 0.5) / n as f32;
+            let t = (fx * 0.5 + fy * 0.5).clamp(0.0, 1.0);
+            let c = Color32::from_rgb((0x2e as f32 + t * 70.0) as u8, (0x2e as f32 + t * 46.0) as u8, (0x34 as f32 - t * 10.0) as u8);
+            let w = rect.width() / n as f32;
+            p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(i as f32 * w, j as f32 * w), Vec2::splat(w + 0.5)), 0.0, c);
+        }
+    }
+    for k in 1..4 {
+        let f = k as f32 / 4.0;
+        let s = Stroke::new(1.0_f32, Color32::from_white_alpha(14));
+        p.line_segment([Pos2::new(rect.left() + rect.width() * f, rect.top()), Pos2::new(rect.left() + rect.width() * f, rect.bottom())], s);
+        p.line_segment([Pos2::new(rect.left(), rect.top() + rect.height() * f), Pos2::new(rect.right(), rect.top() + rect.height() * f)], s);
+    }
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    let f = FontId::proportional(13.0);
+    p.text(Pos2::new(rect.center().x, rect.top() + 14.0), Align2::CENTER_CENTER, "Loud", f.clone(), TEXT);
+    p.text(Pos2::new(rect.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, "Soft", f.clone(), TEXT);
+    p.text(Pos2::new(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, "Simple", f.clone(), TEXT);
+    p.text(Pos2::new(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, "Complex", f, TEXT);
+    let c = Pos2::new(rect.left() + *x * rect.width(), rect.top() + (1.0 - *y) * rect.height());
+    p.line_segment([Pos2::new(c.x, rect.top()), Pos2::new(c.x, rect.bottom())], Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.35)));
+    p.line_segment([Pos2::new(rect.left(), c.y), Pos2::new(rect.right(), c.y)], Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.35)));
+    p.circle_filled(c, 15.0, ACCENT.gamma_multiply(0.25));
+    p.circle_filled(c, 9.0, ACCENT);
+    p.circle_stroke(c, 9.0, Stroke::new(2.0_f32, Color32::WHITE));
+}
+
+fn knob(ui: &mut egui::Ui, v: &mut f32, label: &str, size: f32) {
+    ui.vertical(|ui| {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            *v = (*v + (d.x - d.y) * 0.006).clamp(0.0, 1.0);
+        }
+        if resp.double_clicked() {
+            *v = 0.5;
+        }
+        let p = ui.painter();
+        let c = rect.center();
+        let r = size / 2.0 - 4.0;
+        p.circle_filled(c, r, CARD);
+        let arc = |from: f32, to: f32| {
+            let n = 40;
+            (0..=n)
+                .map(|i| {
+                    let t = from + (to - from) * i as f32 / n as f32;
+                    let a = std::f32::consts::PI * (0.75 + 1.5 * t);
+                    c + Vec2::new(a.cos(), a.sin()) * (r + 1.0)
+                })
+                .collect::<Vec<_>>()
+        };
+        p.add(egui::Shape::line(arc(0.0, 1.0), Stroke::new(4.0_f32, LINE)));
+        p.add(egui::Shape::line(arc(0.0, *v), Stroke::new(4.0_f32, ACCENT)));
+        let a = std::f32::consts::PI * (0.75 + 1.5 * *v);
+        p.line_segment([c + Vec2::new(a.cos(), a.sin()) * (r * 0.3), c + Vec2::new(a.cos(), a.sin()) * (r * 0.8)], Stroke::new(3.0_f32, TEXT));
+        p.text(c + Vec2::new(0.0, r * 0.55), Align2::CENTER_CENTER, format!("{:.0}", *v * 100.0), FontId::proportional(10.0), DIM);
+        ui.allocate_ui(Vec2::new(size, 16.0), |ui| {
+            ui.centered_and_justified(|ui| ui.label(egui::RichText::new(label).color(TEXT)));
+        });
+    });
+}
+
+fn slider_row(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, lo: &str, hi: &str) {
+    ui.label(egui::RichText::new(label).color(TEXT));
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(lo).small().color(DIM));
+        ui.add(egui::Slider::new(v, range).show_value(false));
+        ui.label(egui::RichText::new(hi).small().color(DIM));
+    });
+    ui.add_space(1.0);
+}
+
+fn part_row(ui: &mut egui::Ui, label: &str, part: &mut Part, extra: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), Sense::click());
+        if resp.clicked() {
+            part.on = !part.on;
+        }
+        let p = ui.painter();
+        p.rect_filled(r, 9.0, if part.on { ACCENT } else { LINE });
+        let kx = if part.on { r.right() - 9.0 } else { r.left() + 9.0 };
+        p.circle_filled(Pos2::new(kx, r.center().y), 7.0, Color32::WHITE);
+        ui.add_sized([96.0, 20.0], egui::Label::new(egui::RichText::new(label).color(if part.on { TEXT } else { DIM })));
+        // pattern stepper
+        for i in 0..5u8 {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::click());
+            if resp.clicked() {
+                part.var = i;
+                part.on = true;
+            }
+            let active = i <= part.var;
+            let col = if !part.on {
+                CARD.gamma_multiply(1.4)
+            } else if active {
+                ACCENT.gamma_multiply(0.55 + 0.45 * (i as f32 / 4.0))
+            } else {
+                LINE
+            };
+            ui.painter().rect_filled(r.shrink2(Vec2::new(2.0, 0.0)), 3.0, col);
+        }
+        ui.add_space(4.0);
+        extra(ui);
+    });
+    ui.add_space(3.0);
+}
+
+/// Draws the kit; returns the group clicked (0 kick&snare, 1 hats, 2 cymbals, 3 toms, 4 perc).
+fn draw_kit(p: &egui::Painter, rect: Rect, perf: &Perf, clock: f64, last: &[f64; NPIECE], click: Option<Pos2>) -> Option<usize> {
+    let at = |fx: f32, fy: f32| Pos2::new(rect.left() + rect.width() * fx, rect.top() + rect.height() * fy);
+    p.rect_filled(rect, 10.0, Color32::from_rgb(0x17, 0x17, 0x1a));
+    // rug
+    p.add(egui::Shape::ellipse_filled(at(0.5, 0.62), Vec2::new(rect.width() * 0.47, rect.height() * 0.36), Color32::from_rgb(0x2c, 0x22, 0x24)));
+    let glow = |pieces: &[Piece]| -> f32 {
+        pieces
+            .iter()
+            .map(|pc| (-(clock - last[pc.idx()]).max(0.0) * 9.0).exp() as f32)
+            .fold(0.0, f32::max)
+    };
+    let brass = Color32::from_rgb(200, 160, 70);
+    let shell = Color32::from_rgb(150, 40, 50);
+    let head = Color32::from_rgb(230, 226, 214);
+    struct D {
+        c: Pos2,
+        r: f32,
+        group: usize,
+        cymbal: bool,
+        pieces: Vec<Piece>,
+        on: bool,
+        label: &'static str,
+    }
+    let perc_piece = match perf.perc_kind {
+        PercKind::Tambourine => vec![Piece::Tambourine],
+        PercKind::Shaker => vec![Piece::Shaker],
+        PercKind::Clap => vec![Piece::Clap],
+        PercKind::Cowbell => vec![Piece::Cowbell],
+        PercKind::Congas => vec![Piece::CongaHi, Piece::CongaLo],
+    };
+    let ks = perf.kick_snare.on;
+    let drums = vec![
+        D { c: at(0.5, 0.66), r: 46.0, group: 0, cymbal: false, pieces: vec![Piece::Kick], on: ks, label: "Kick" },
+        D { c: at(0.3, 0.6), r: 27.0, group: 0, cymbal: false, pieces: vec![Piece::Snare, Piece::SideStick, Piece::Clap], on: ks, label: "Snare" },
+        D { c: at(0.39, 0.3), r: 21.0, group: 3, cymbal: false, pieces: vec![Piece::TomHigh], on: perf.toms.on, label: "" },
+        D { c: at(0.6, 0.3), r: 23.0, group: 3, cymbal: false, pieces: vec![Piece::TomMid], on: perf.toms.on, label: "Toms" },
+        D { c: at(0.74, 0.66), r: 31.0, group: 3, cymbal: false, pieces: vec![Piece::TomFloor], on: perf.toms.on, label: "" },
+        D { c: at(0.12, 0.48), r: 26.0, group: 1, cymbal: true, pieces: vec![Piece::HatClosed, Piece::HatOpen, Piece::HatHalf, Piece::HatPedal], on: perf.hihat.on, label: "Hi-hat" },
+        D { c: at(0.2, 0.17), r: 33.0, group: 2, cymbal: true, pieces: vec![Piece::Crash], on: perf.cymbals.on, label: "Crash" },
+        D { c: at(0.86, 0.27), r: 38.0, group: 2, cymbal: true, pieces: vec![Piece::Ride, Piece::RideBell], on: perf.cymbals.on, label: "Ride" },
+        D { c: at(0.91, 0.82), r: 17.0, group: 4, cymbal: false, pieces: perc_piece, on: perf.perc.on, label: "Perc" },
+    ];
+    let mut hit = None;
+    for d in &drums {
+        let g = glow(&d.pieces);
+        let dim = if d.on { 1.0 } else { 0.3 };
+        if d.cymbal {
+            let col = brass.gamma_multiply(dim);
+            p.circle_filled(d.c, d.r, col);
+            for k in 1..4 {
+                p.circle_stroke(d.c, d.r * k as f32 / 4.0, Stroke::new(1.0_f32, Color32::from_black_alpha(50)));
+            }
+            p.circle_filled(d.c, 4.0, Color32::from_rgb(90, 70, 30));
+        } else if d.group == 4 {
+            p.circle_filled(d.c, d.r, Color32::from_rgb(120, 80, 50).gamma_multiply(dim));
+            p.circle_stroke(d.c, d.r - 3.0, Stroke::new(3.0_f32, Color32::from_rgb(210, 200, 170).gamma_multiply(dim)));
+        } else {
+            p.circle_filled(d.c, d.r, shell.gamma_multiply(dim));
+            p.circle_filled(d.c, d.r - 5.0, head.gamma_multiply(dim * 0.95));
+            if d.group == 0 && d.r > 40.0 {
+                p.circle_stroke(d.c, d.r - 14.0, Stroke::new(1.0_f32, Color32::from_black_alpha(40)));
+            }
+        }
+        if g > 0.02 {
+            p.circle_stroke(d.c, d.r + 2.0, Stroke::new(3.0_f32, ACCENT.gamma_multiply(g)));
+            p.circle_filled(d.c, d.r, ACCENT.gamma_multiply(g * 0.35));
+        }
+        if !d.label.is_empty() {
+            p.text(d.c + Vec2::new(0.0, d.r + 9.0), Align2::CENTER_CENTER, d.label, FontId::proportional(11.0), if d.on { TEXT } else { DIM });
+        }
+        if let Some(mp) = click {
+            if mp.distance(d.c) <= d.r {
+                hit = Some(d.group);
+            }
+        }
+    }
+    hit
+}
+
+fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, playhead: Option<f64>) {
+    let n = meter.steps();
+    let rows: [(&str, &[Piece]); 6] = [
+        ("Cymbals", &[Piece::Crash, Piece::Ride, Piece::RideBell]),
+        ("Hi-hat", &[Piece::HatClosed, Piece::HatOpen, Piece::HatHalf, Piece::HatPedal]),
+        ("Toms", &[Piece::TomHigh, Piece::TomMid, Piece::TomFloor]),
+        ("Snare", &[Piece::Snare, Piece::SideStick, Piece::Clap]),
+        ("Kick", &[Piece::Kick]),
+        ("Perc", &[Piece::Tambourine, Piece::Shaker, Piece::Cowbell, Piece::CongaHi, Piece::CongaLo]),
+    ];
+    let h = (ui.available_height() - 4.0).clamp(90.0, 170.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 8.0, PANEL);
+    let lw = 66.0;
+    let gw = (rect.width() - lw - 8.0) / 16.0; // same cell size in every meter
+    let rh = (rect.height() - 8.0) / rows.len() as f32;
+    let mut cells = [[0u8; 16]; 6];
+    for e in events.iter().filter(|e| e.tick + STEP / 2 >= bar_start && e.tick < bar_start + meter.bar_ticks() - STEP / 2) {
+        let step = ((e.tick + STEP / 2).saturating_sub(bar_start) / STEP) as usize;
+        if step >= n {
+            continue;
+        }
+        for (ri, (_, ps)) in rows.iter().enumerate() {
+            if ps.contains(&e.piece) {
+                cells[ri][step] = cells[ri][step].max(e.vel);
+            }
+        }
+    }
+    let play_step = playhead.map(|ph| ((ph - bar_start as f64) / STEP as f64) as usize);
+    for (ri, (name, _)) in rows.iter().enumerate() {
+        let y = rect.top() + 4.0 + ri as f32 * rh;
+        p.text(Pos2::new(rect.left() + 10.0, y + rh / 2.0), Align2::LEFT_CENTER, *name, FontId::proportional(11.5), DIM);
+        for s in 0..n {
+            let r = Rect::from_min_size(Pos2::new(rect.left() + lw + s as f32 * gw, y), Vec2::new(gw, rh)).shrink(1.5);
+            let beat = s % meter.group() == 0;
+            let mut bg = if beat { Color32::from_rgb(0x30, 0x30, 0x35) } else { Color32::from_rgb(0x29, 0x29, 0x2d) };
+            if play_step == Some(s) {
+                bg = Color32::from_rgb(0x44, 0x40, 0x30);
+            }
+            p.rect_filled(r, 3.0, bg);
+            let v = cells[ri][s];
+            if v > 0 {
+                let a = 0.25 + 0.75 * (v as f32 / 127.0);
+                p.rect_filled(r.shrink(2.0), 2.0, ACCENT.gamma_multiply(a));
+            }
+        }
+    }
+}
+
+pub fn style(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = BG;
+    v.window_fill = PANEL;
+    v.extreme_bg_color = Color32::from_rgb(0x18, 0x18, 0x1b);
+    v.selection.bg_fill = ACCENT.gamma_multiply(0.8);
+    v.selection.stroke = Stroke::new(1.0_f32, Color32::BLACK);
+    v.widgets.inactive.weak_bg_fill = CARD;
+    v.widgets.inactive.bg_fill = CARD;
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x3c, 0x3c, 0x42);
+    v.widgets.active.weak_bg_fill = ACCENT.gamma_multiply(0.6);
+    v.slider_trailing_fill = true;
+    v.override_text_color = None;
+    ctx.set_visuals(v);
+}
+

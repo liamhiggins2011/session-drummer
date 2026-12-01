@@ -1,0 +1,34 @@
+name: macOS plug-in
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build universal VST3 + CLAP (Intel and Apple Silicon)
+        run: cargo xtask bundle-universal session_drummer_plugin --release
+      - name: Ad-hoc sign
+        run: |
+          codesign --force --deep --sign - "target/bundled/Session Drummer.vst3"
+          codesign --force --deep --sign - "target/bundled/Session Drummer.clap"
+          codesign --verify --deep --verbose=2 "target/bundled/Session Drummer.vst3"
+          lipo -info "target/bundled/Session Drummer.vst3/Contents/MacOS/Session Drummer"
+      - name: Package
+        run: |
+          mkdir -p "pkg/Session Drummer for Mac"
+          cp -R "target/bundled/Session Drummer.vst3" "target/bundled/Session Drummer.clap" "pkg/Session Drummer for Mac/"
+          cp packaging/README-mac.txt packaging/install-mac.command assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt "pkg/Session Drummer for Mac/"
+          chmod +x "pkg/Session Drummer for Mac/install-mac.command"
+          cd pkg && ditto -c -k --keepParent "Session Drummer for Mac" "../Session-Drummer-Mac.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Session-Drummer-Mac
+          path: Session-Drummer-Mac.zip

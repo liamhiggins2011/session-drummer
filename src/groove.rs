@@ -1,0 +1,1716 @@
+//! The groove maker: turns a drummer style + performance settings into notes.
+
+pub const PPQ: u32 = 480;
+pub const STEP: u32 = PPQ / 4; // one 16th note
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Piece {
+    Kick,
+    Snare,
+    SideStick,
+    HatClosed,
+    HatPedal,
+    HatOpen,
+    HatHalf,
+    Ride,
+    RideBell,
+    Crash,
+    TomHigh,
+    TomMid,
+    TomFloor,
+    Clap,
+    Tambourine,
+    Shaker,
+    Cowbell,
+    CongaHi,
+    CongaLo,
+}
+
+pub const NPIECE: usize = 19;
+
+/// Mixer channels the kit pieces are grouped into.
+pub const GROUPS: [&str; 6] = ["Kick", "Snare", "Toms", "Hi-hat", "Cymbals", "Percussion"];
+
+impl Piece {
+    /// Which mixer channel (index into `GROUPS`) this piece plays through.
+    pub fn group(self) -> usize {
+        match self {
+            Piece::Kick => 0,
+            Piece::Snare | Piece::SideStick | Piece::Clap => 1,
+            Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 2,
+            Piece::HatClosed | Piece::HatPedal | Piece::HatOpen | Piece::HatHalf => 3,
+            Piece::Ride | Piece::RideBell | Piece::Crash => 4,
+            _ => 5,
+        }
+    }
+
+    pub const ALL: [Piece; NPIECE] = [
+        Piece::Kick,
+        Piece::Snare,
+        Piece::SideStick,
+        Piece::HatClosed,
+        Piece::HatPedal,
+        Piece::HatOpen,
+        Piece::HatHalf,
+        Piece::Ride,
+        Piece::RideBell,
+        Piece::Crash,
+        Piece::TomHigh,
+        Piece::TomMid,
+        Piece::TomFloor,
+        Piece::Clap,
+        Piece::Tambourine,
+        Piece::Shaker,
+        Piece::Cowbell,
+        Piece::CongaHi,
+        Piece::CongaLo,
+    ];
+    pub fn idx(self) -> usize {
+        Piece::ALL.iter().position(|p| *p == self).unwrap()
+    }
+    /// General MIDI drum note, so any drum sampler in any DAW plays it.
+    pub fn note(self) -> u8 {
+        match self {
+            Piece::Kick => 36,
+            Piece::SideStick => 37,
+            Piece::Snare => 38,
+            Piece::Clap => 39,
+            Piece::HatClosed => 42,
+            Piece::TomFloor => 43,
+            Piece::HatPedal => 44,
+            Piece::HatOpen | Piece::HatHalf => 46,
+            Piece::TomMid => 47,
+            Piece::Crash => 49,
+            Piece::TomHigh => 50,
+            Piece::Ride => 51,
+            Piece::RideBell => 53,
+            Piece::Tambourine => 54,
+            Piece::Cowbell => 56,
+            Piece::CongaHi => 63,
+            Piece::CongaLo => 64,
+            Piece::Shaker => 70,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Piece::Kick => "Kick",
+            Piece::Snare => "Snare",
+            Piece::SideStick => "Side stick",
+            Piece::HatClosed => "Hi-hat",
+            Piece::HatPedal => "Hat pedal",
+            Piece::HatOpen => "Open hat",
+            Piece::HatHalf => "Half-open hat",
+            Piece::Ride => "Ride",
+            Piece::RideBell => "Ride bell",
+            Piece::Crash => "Crash",
+            Piece::TomHigh => "High tom",
+            Piece::TomMid => "Mid tom",
+            Piece::TomFloor => "Floor tom",
+            Piece::Clap => "Clap",
+            Piece::Tambourine => "Tambourine",
+            Piece::Shaker => "Shaker",
+            Piece::Cowbell => "Cowbell",
+            Piece::CongaHi => "Conga high",
+            Piece::CongaLo => "Conga low",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Ev {
+    pub tick: u32,
+    pub piece: Piece,
+    pub vel: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum PercKind {
+    Tambourine,
+    Shaker,
+    Clap,
+    Cowbell,
+    Congas,
+}
+impl PercKind {
+    pub const ALL: [PercKind; 5] =
+        [PercKind::Tambourine, PercKind::Shaker, PercKind::Clap, PercKind::Cowbell, PercKind::Congas];
+    pub fn label(self) -> &'static str {
+        match self {
+            PercKind::Tambourine => "Tambourine",
+            PercKind::Shaker => "Shaker",
+            PercKind::Clap => "Handclap",
+            PercKind::Cowbell => "Cowbell",
+            PercKind::Congas => "Congas",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum TimeFeel {
+    Half,
+    Normal,
+    Double,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Ending {
+    Fill,
+    Stop,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Part {
+    pub on: bool,
+    pub var: u8, // 0..=4
+}
+
+/// Everything the person sets for one song section (like a Drummer region).
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Perf {
+    pub complexity: f32, // x: simple .. complex
+    pub loudness: f32,   // y: soft .. loud
+    pub fills: f32,
+    pub swing: f32,
+    pub kick_snare: Part,
+    pub hihat: Part,
+    pub cymbals: Part,
+    pub toms: Part,
+    pub perc: Part,
+    pub perc_kind: PercKind,
+    pub feel: TimeFeel,
+    pub humanize: f32,
+    pub ghost: f32,
+    pub push: f32, // -1 laid back .. +1 pushed
+    pub hat_open: f32,
+    pub variation: f32,
+    pub dynamics: f32,
+    pub crash_entry: bool,
+    pub count_in: bool,
+    pub ending: Ending,
+}
+
+impl Perf {
+    pub fn for_style(s: &Style) -> Perf {
+        Perf {
+            complexity: 0.45,
+            loudness: 0.55,
+            fills: 0.45,
+            swing: s.swing,
+            kick_snare: Part { on: true, var: 1 },
+            hihat: Part { on: !s.ride_default, var: 1 },
+            cymbals: Part { on: true, var: if s.ride_default { 2 } else { 1 } },
+            toms: Part { on: true, var: 1 },
+            perc: Part { on: s.perc_default, var: 1 },
+            perc_kind: s.perc,
+            feel: TimeFeel::Normal,
+            humanize: 0.5,
+            ghost: 0.5,
+            push: 0.0,
+            hat_open: if s.big_snare { 0.65 } else { 0.4 },
+            variation: 0.5,
+            dynamics: 0.5,
+            crash_entry: true,
+            count_in: false,
+            ending: Ending::Fill,
+        }
+    }
+}
+
+pub struct Style {
+    pub genre: &'static str,
+    pub drummer: &'static str,
+    pub tag: &'static str,
+    pub blurb: &'static str,
+    pub tempo: f32,
+    pub swing: f32,
+    pub swing16: bool,
+    pub kicks: [&'static str; 5],
+    pub snares: [&'static str; 5],
+    pub hats: [&'static str; 5],
+    pub perc: PercKind,
+    pub perc_default: bool,
+    pub ride_default: bool,
+    pub clap_snare: bool,
+    pub soft_sidestick: bool,
+    pub fill_busy: f32,
+    pub kit: usize,
+    pub big_snare: bool,
+    pub color: [u8; 3],
+    pub presets: [Preset; 6],
+}
+
+#[derive(Clone, Copy)]
+pub struct Preset {
+    pub name: &'static str,
+    pub x: f32,
+    pub y: f32,
+    pub fills: f32,
+    pub ks: u8,
+    pub hat: u8,
+    pub cym: u8,
+    pub perc: bool,
+    pub toms: Option<u8>,
+}
+
+const fn p(name: &'static str, x: f32, y: f32, fills: f32, ks: u8, hat: u8, cym: u8, perc: bool) -> Preset {
+    Preset { name, x, y, fills, ks, hat, cym, perc, toms: None }
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn pt(name: &'static str, x: f32, y: f32, fills: f32, ks: u8, hat: u8, cym: u8, perc: bool, toms: Option<u8>) -> Preset {
+    Preset { name, x, y, fills, ks, hat, cym, perc, toms }
+}
+
+pub const GENRES: [&str; 14] = [
+    "Rock", "Grunge", "Post-Punk", "Punk", "Alternative", "Songwriter", "R&B", "Funk", "Country", "Reggae", "Jazz", "Electronic", "Hip Hop", "Percussion",
+];
+
+// Pattern letters: X accent, x normal, g ghost, o open hat, H/h half-open hat, . rest
+pub static STYLES: &[Style] = &[
+    Style {
+        genre: "Rock",
+        drummer: "Mason",
+        tag: "Arena Rock",
+        blurb: "Big, steady backbeat with crashing choruses and roomy tom fills.",
+        tempo: 118.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x.......x.x.....", "x......xx.x.....", "x..x....x.x.....", "x..x..x.x.x...x."],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", "....X..g.g..X.g."],
+        hats: ["X...x...X...x...", "X.x.X.x.X.x.X.x.", "X.x.X.x.X.x.X.o.", "XxxxXxxxXxxxXxxx", "XxxoXxxxXxxoXxox"],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.6,
+        kit: 0,
+        big_snare: false,
+        color: [214, 96, 64],
+        presets: [
+            p("Anthem", 0.45, 0.8, 0.5, 1, 1, 2, false),
+            p("Heartland", 0.35, 0.55, 0.35, 1, 1, 1, true),
+            p("Stadium Chorus", 0.6, 0.95, 0.7, 2, 3, 4, true),
+            p("Half-Time Verse", 0.3, 0.45, 0.25, 0, 1, 1, false),
+            p("Driving Eighths", 0.55, 0.7, 0.45, 3, 1, 2, false),
+            p("Big Finish", 0.85, 1.0, 0.95, 4, 3, 4, true),
+        ],
+    },
+    Style {
+        genre: "Punk",
+        drummer: "Theo",
+        tag: "Garage Punk",
+        blurb: "Fast, loose and loud. Lots of open hats and snare rolls.",
+        tempo: 158.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x...x...x...x...", "x.x...x.x.x...x.", "x.x.x.x.x.x.x.x.", "x.xx..x.x.xx..x."],
+        snares: ["....X.......X...", "....X.......X...", "....X..g....X...", "..X...X...X...X.", "..X.g.X...X.g.X."],
+        hats: ["X...X...X...X...", "XxXxXxXxXxXxXxXx", "XoXoXoXoXoXoXoXo", "XxXxXxXxXxXxXxXo", "oooooooooooooooo"],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.8,
+        kit: 0,
+        big_snare: false,
+        color: [230, 60, 90],
+        presets: [
+            p("Basement Show", 0.5, 0.85, 0.5, 1, 1, 2, false),
+            p("Skate Beat", 0.6, 0.9, 0.6, 3, 2, 3, false),
+            p("Sloppy Verse", 0.4, 0.6, 0.3, 1, 1, 1, false),
+            p("Pogo", 0.7, 1.0, 0.7, 4, 4, 4, false),
+            p("Floor Tom Chug", 0.35, 0.7, 0.3, 2, 0, 2, false),
+            p("Last Song", 0.9, 1.0, 1.0, 4, 3, 4, false),
+        ],
+    },
+    Style {
+        genre: "Alternative",
+        drummer: "Iris",
+        tag: "Indie Pop",
+        blurb: "Bouncy, melodic grooves with tambourine and tasteful ghost notes.",
+        tempo: 112.0,
+        swing: 0.08,
+        swing16: true,
+        kicks: ["x.......x.......", "x.....x.x.......", "x.....x...x.....", "x..x..x...x..x..", "x..x..x.x.x..x.x"],
+        snares: ["....X.......X...", "....X.......X...", "....X..g....X..g", ".g..X..g.g..X...", ".g..X.gg.g..X.g."],
+        hats: ["x...x...x...x...", "X.x.X.x.X.x.X.x.", "X.xoX.x.X.xoX.x.", "XxgxXxgxXxgxXxgx", "XxgoXxgxXxgoXxgx"],
+        perc: PercKind::Tambourine,
+        perc_default: true,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.5,
+        kit: 0,
+        big_snare: false,
+        color: [120, 180, 90],
+        presets: [
+            p("Summer Bounce", 0.5, 0.6, 0.4, 2, 1, 1, true),
+            p("Bedroom Pop", 0.35, 0.35, 0.25, 1, 0, 1, false),
+            p("Festival", 0.65, 0.85, 0.6, 3, 3, 3, true),
+            p("Dreamy", 0.25, 0.3, 0.15, 0, 0, 2, false),
+            p("Shuffle Strut", 0.55, 0.55, 0.45, 2, 3, 1, true),
+            p("Crescendo", 0.8, 0.95, 0.9, 4, 4, 4, true),
+        ],
+    },
+    Style {
+        genre: "Songwriter",
+        drummer: "Ruth",
+        tag: "Acoustic Ballad",
+        blurb: "Gentle, supportive playing. Side stick when soft, ride swells when loud.",
+        tempo: 76.0,
+        swing: 0.12,
+        swing16: true,
+        kicks: ["x.......x.......", "x.......x.....x.", "x......x..x.....", "x.....x...x...x.", "x..x..x...x..x.."],
+        snares: ["....x.......x...", "....x.......x...", "....x.......x..g", "....x..g....x...", ".g..x..g.g..x.g."],
+        hats: ["x...x...x...x...", "x.x.x.x.x.x.x.x.", "x.g.x.g.x.g.x.o.", "xgggxgggxgggxggg", "xggoxgggxggoxggg"],
+        perc: PercKind::Shaker,
+        perc_default: true,
+        ride_default: true,
+        clap_snare: false,
+        soft_sidestick: true,
+        fill_busy: 0.35,
+        kit: 0,
+        big_snare: false,
+        color: [200, 160, 90],
+        presets: [
+            p("Campfire", 0.3, 0.3, 0.2, 0, 1, 2, true),
+            p("Front Porch", 0.4, 0.45, 0.3, 1, 1, 2, true),
+            p("Chapel", 0.15, 0.2, 0.1, 0, 0, 1, false),
+            p("Coffeehouse", 0.5, 0.4, 0.35, 2, 3, 2, true),
+            p("Swelling Bridge", 0.55, 0.75, 0.6, 2, 1, 3, true),
+            p("Full Band", 0.6, 0.85, 0.55, 3, 1, 3, true),
+        ],
+    },
+    Style {
+        genre: "R&B",
+        drummer: "Dex",
+        tag: "Neo Soul",
+        blurb: "Deep pocket, lazy swing, ghost notes everywhere.",
+        tempo: 86.0,
+        swing: 0.42,
+        swing16: true,
+        kicks: ["x.........x.....", "x.....x...x.....", "x..x......x..x..", "x..x..x...x..x..", "xx.x..x..xx..x.."],
+        snares: ["....X.......X...", "....X..g....X...", ".g..X..g.g..X..g", ".g..X.gg.g..X.gg", "gg.gXg.ggg.gX.gg"],
+        hats: ["x.x.x.x.x.x.x.x.", "XxXxXxXxXxXxXxXx", "XgxgXgxgXgxgXgxo", "XgxgXgxgXgxgXgxg", "XgxoXgxgXgxoXgxg"],
+        perc: PercKind::Shaker,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: true,
+        fill_busy: 0.45,
+        kit: 0,
+        big_snare: false,
+        color: [170, 110, 200],
+        presets: [
+            p("Late Night", 0.5, 0.35, 0.3, 2, 2, 1, false),
+            p("Slow Jam", 0.4, 0.45, 0.25, 1, 1, 1, true),
+            p("Pocket Queen", 0.65, 0.55, 0.45, 3, 3, 1, false),
+            p("Velvet", 0.3, 0.25, 0.15, 0, 1, 1, false),
+            p("Sunday Gospel", 0.75, 0.8, 0.7, 4, 3, 3, true),
+            p("Groove Loop", 0.55, 0.6, 0.0, 2, 2, 1, false),
+        ],
+    },
+    Style {
+        genre: "Electronic",
+        drummer: "Nova",
+        tag: "House & Dance",
+        blurb: "Four on the floor, offbeat hats, claps on two and four.",
+        tempo: 124.0,
+        swing: 0.1,
+        swing16: true,
+        kicks: ["x...x...x...x...", "x...x...x...x...", "x...x...x...x..x", "x...x..xx...x...", "x...x..xx...x.xx"],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", "....X..g..g.X.g."],
+        hats: ["..o...o...o...o.", "..o...o...o...o.", "x.o.x.o.x.o.x.o.", "xxoxxxoxxxoxxxox", "xxoxxxoxxxoxxxxo"],
+        perc: PercKind::Shaker,
+        perc_default: true,
+        ride_default: false,
+        clap_snare: true,
+        soft_sidestick: false,
+        fill_busy: 0.4,
+        kit: 2,
+        big_snare: false,
+        color: [60, 170, 230],
+        presets: [
+            p("Warehouse", 0.5, 0.75, 0.3, 1, 1, 1, true),
+            p("Deep House", 0.35, 0.5, 0.15, 0, 1, 1, true),
+            p("Peak Time", 0.7, 0.95, 0.5, 3, 3, 3, true),
+            p("Breakdown", 0.15, 0.3, 0.1, 0, 0, 1, false),
+            p("Build Up", 0.8, 0.85, 0.9, 4, 4, 2, true),
+            p("Minimal", 0.25, 0.55, 0.0, 0, 0, 0, false),
+        ],
+    },
+    Style {
+        genre: "Hip Hop",
+        drummer: "Kito",
+        tag: "Boom Bap",
+        blurb: "Dusty swung beats with lazy kicks and rolling hats.",
+        tempo: 90.0,
+        swing: 0.5,
+        swing16: true,
+        kicks: ["x.........x.....", "x.......x.x.....", "x..x......x.....", "x..x....x.x..x..", "xx.x....x.xx.x.."],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", ".g..X..g....X.g."],
+        hats: ["x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "XxXxXxXxXxXxXxXx", "XxXxXxXxXxXxXxxx", "XxxxXxXxXxxxXxox"],
+        perc: PercKind::Clap,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.3,
+        kit: 0,
+        big_snare: false,
+        color: [240, 180, 50],
+        presets: [
+            p("Golden Era", 0.5, 0.6, 0.2, 1, 1, 0, false),
+            p("Lo-Fi Study", 0.3, 0.3, 0.1, 0, 1, 0, false),
+            p("Cypher", 0.65, 0.75, 0.3, 3, 2, 1, true),
+            p("Trap Hats", 0.85, 0.7, 0.2, 2, 4, 0, false),
+            p("Head Nod", 0.45, 0.5, 0.15, 2, 1, 0, false),
+            p("Block Party", 0.7, 0.9, 0.45, 4, 3, 2, true),
+        ],
+    },
+    Style {
+        genre: "Percussion",
+        drummer: "Lena",
+        tag: "Latin Percussion",
+        blurb: "Congas, shaker and cowbell over a light kick. Great under acoustic songs.",
+        tempo: 100.0,
+        swing: 0.15,
+        swing16: true,
+        kicks: ["x.......x.......", "x.....x.x.......", "x..x....x..x....", "x..x..x.x..x..x.", "x..x..x.x..x.xx."],
+        snares: ["................", "............x...", "....x.......x...", "....x..g....x...", ".g..x..g.g..x.g."],
+        hats: ["x...x...x...x...", "x.x.x.x.x.x.x.x.", "x.x.x.x.x.x.x.o.", "xgxgxgxgxgxgxgxg", "xgxoxgxgxgxoxgxg"],
+        perc: PercKind::Congas,
+        perc_default: true,
+        ride_default: true,
+        clap_snare: false,
+        soft_sidestick: true,
+        fill_busy: 0.4,
+        kit: 0,
+        big_snare: false,
+        color: [230, 130, 50],
+        presets: [
+            p("Bossa Breeze", 0.4, 0.35, 0.2, 1, 1, 1, true),
+            p("Street Fiesta", 0.7, 0.8, 0.5, 3, 3, 2, true),
+            p("Shaker Only", 0.3, 0.3, 0.0, 0, 0, 0, true),
+            p("Rumba Night", 0.6, 0.55, 0.35, 2, 1, 1, true),
+            p("Carnival", 0.9, 0.95, 0.7, 4, 3, 3, true),
+            p("Sunset", 0.25, 0.25, 0.15, 0, 1, 1, true),
+        ],
+    },
+    Style {
+        genre: "Grunge",
+        drummer: "Rhett",
+        tag: "Heavy Grunge",
+        blurb: "Hard-hitting and loose. Washy half-open hats, a huge open snare, quiet verses that explode into loud choruses.",
+        tempo: 116.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x.......xx......", "x......xx.x.....", "x..x....x.x....x", "x.xx...xx.x..x.x"],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X.X.", "....X..g....X.X.", ".g..X..g.g..X.XX"],
+        hats: ["X.x.X.x.X.x.X.x.", "H.h.H.h.H.h.H.h.", "H.h.H.h.H.h.H.o.", "H.H.H.H.H.H.H.H.", "H.o.H.o.H.o.H.o."],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.75,
+        kit: 0,
+        big_snare: true,
+        color: [150, 140, 80],
+        presets: [
+            pt("Quiet Verse", 0.3, 0.3, 0.3, 0, 0, 1, false, Some(1)),
+            pt("Loud Chorus", 0.55, 0.95, 0.6, 2, 3, 4, false, Some(2)),
+            pt("Pre-Chorus Build", 0.5, 0.7, 0.8, 1, 1, 2, false, Some(1)),
+            pt("Floor Tom Verse", 0.35, 0.55, 0.3, 0, 1, 1, false, Some(3)),
+            pt("Riot Chorus", 0.7, 1.0, 0.75, 4, 4, 4, false, Some(2)),
+            pt("Feedback Outro", 0.85, 1.0, 1.0, 4, 4, 4, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Grunge",
+        drummer: "Wren",
+        tag: "Sludge & Slow Grunge",
+        blurb: "Slow, crushing half-time weight. Big cymbal swells and lazy, heavy fills.",
+        tempo: 78.0,
+        swing: 0.05,
+        swing16: false,
+        kicks: ["x.......x.......", "x......xx.......", "x..x....x.......", "x..x..x.x.......", "xx.x..x.xx.x...."],
+        snares: ["........X.......", "........X.......", "........X......g", "....g...X.......", "..g.g...X...g..g"],
+        hats: ["X...x...X...x...", "H...h...H...h...", "H.h.H.h.H.h.H.h.", "H.H.H.H.H.H.H.H.", "o...o...o...o..."],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.55,
+        kit: 0,
+        big_snare: true,
+        color: [110, 100, 70],
+        presets: [
+            pt("Doom Verse", 0.25, 0.5, 0.3, 0, 1, 1, false, Some(1)),
+            pt("Crushing Chorus", 0.5, 0.95, 0.5, 2, 2, 4, false, Some(2)),
+            pt("Sludge Crawl", 0.3, 0.75, 0.2, 1, 1, 3, false, Some(3)),
+            pt("Quiet Dread", 0.15, 0.2, 0.1, 0, 0, 0, false, None),
+            pt("Heavy Swing", 0.55, 0.85, 0.45, 3, 3, 3, false, Some(2)),
+            pt("Collapse", 0.85, 1.0, 1.0, 4, 4, 4, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Post-Punk",
+        drummer: "Ivo",
+        tag: "Post-Punk",
+        blurb: "Driving and tense. Tight sixteenth hats, cold dry snare and floor-tom grooves.",
+        tempo: 140.0,
+        swing: 0.0,
+        swing16: true,
+        kicks: ["x.......x.......", "x...x...x...x...", "x.x...x.x.x...x.", "x...x.x.x...x.x.", "x.x.x.x.x.x.x.x."],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X...", "....X..g....X...", "..g.X.....g.X..g"],
+        hats: ["X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "XxXxXxXxXxXxXxXx", "XxxoXxxxXxxoXxxx", "XxxxXxxoXxxxXxxo"],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.5,
+        kit: 0,
+        big_snare: false,
+        color: [90, 110, 150],
+        presets: [
+            pt("Cold Wave", 0.35, 0.5, 0.25, 1, 1, 0, false, Some(3)),
+            pt("Tribal Toms", 0.5, 0.75, 0.4, 1, 1, 1, false, Some(4)),
+            pt("Motorik", 0.3, 0.6, 0.1, 1, 1, 0, false, Some(0)),
+            pt("Disco Punk", 0.6, 0.8, 0.4, 3, 3, 1, false, Some(1)),
+            pt("Dance Floor Gloom", 0.45, 0.65, 0.3, 1, 2, 1, false, Some(1)),
+            pt("Big Room Finale", 0.8, 1.0, 0.9, 4, 4, 4, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Post-Punk",
+        drummer: "Sable",
+        tag: "Goth & Darkwave",
+        blurb: "Hypnotic, tom-heavy rituals and a steady pulse with lots of space.",
+        tempo: 124.0,
+        swing: 0.0,
+        swing16: true,
+        kicks: ["x.......x.......", "x...x...x...x...", "x.....x.x.......", "x..x..x.x..x..x.", "x.xx..x.x.xx..x."],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", "....X.g.....X.g."],
+        hats: ["x...x...x...x...", "X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "X.o.X.o.X.o.X.o.", "XxoxXxoxXxoxXxox"],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.45,
+        kit: 0,
+        big_snare: false,
+        color: [140, 80, 140],
+        presets: [
+            pt("Candlelit", 0.3, 0.35, 0.2, 0, 0, 1, false, Some(3)),
+            pt("Tom Ritual", 0.5, 0.7, 0.4, 1, 0, 1, false, Some(4)),
+            pt("Darkwave Drive", 0.45, 0.65, 0.3, 1, 2, 1, false, Some(1)),
+            pt("Cathedral", 0.6, 0.9, 0.6, 2, 3, 3, false, Some(2)),
+            pt("Gloom Pulse", 0.25, 0.5, 0.1, 1, 1, 0, false, None),
+            pt("Eclipse", 0.85, 1.0, 0.9, 4, 4, 4, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Punk",
+        drummer: "Dee",
+        tag: "Hardcore & D-Beat",
+        blurb: "Relentless, fast and raw. Washy hats, galloping kicks and short, violent fills.",
+        tempo: 176.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.x...x.x.x...x.", "x.x...x.x.x...x.", "x.x.x.x.x.x.x.x.", "xxx.x.xxxxx.x.xx", "x.xxx.x.x.xxx.x."],
+        snares: ["....X.......X...", "....X.......X...", "....X..X....X...", "....X..X....X..X", "..X.X..X..X.X..X"],
+        hats: ["X.X.X.X.X.X.X.X.", "o.o.o.o.o.o.o.o.", "XxXxXxXxXxXxXxXx", "H.H.H.H.H.H.H.H.", "o.o.o.o.o.o.o.o."],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.85,
+        kit: 0,
+        big_snare: true,
+        color: [220, 40, 40],
+        presets: [
+            pt("Basement", 0.4, 0.85, 0.4, 1, 1, 2, false, Some(1)),
+            pt("D-Beat", 0.6, 0.95, 0.5, 3, 3, 3, false, Some(1)),
+            pt("Full Speed", 0.85, 1.0, 0.6, 4, 4, 4, false, Some(2)),
+            pt("Mosh Breakdown", 0.2, 0.9, 0.3, 0, 3, 4, false, Some(3)),
+            pt("Skank Beat", 0.5, 0.8, 0.4, 2, 2, 2, false, Some(1)),
+            pt("Feedback End", 0.9, 1.0, 1.0, 4, 4, 4, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Alternative",
+        drummer: "Juno",
+        tag: "Shoegaze & Dream Pop",
+        blurb: "A wall of cymbal wash, floor tom pulses and a big roomy snare under the noise.",
+        tempo: 104.0,
+        swing: 0.05,
+        swing16: true,
+        kicks: ["x.......x.......", "x......xx.......", "x.....x.x.......", "x..x..x.x..x....", "x..x..x.x..x..x."],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", "..g.X..g..g.X.g."],
+        hats: ["x.x.x.x.x.x.x.x.", "H.h.H.h.H.h.H.h.", "XxxxXxxxXxxxXxxx", "o.o.o.o.o.o.o.o.", "HhhhHhhhHhhhHhhh"],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.45,
+        kit: 0,
+        big_snare: true,
+        color: [180, 150, 210],
+        presets: [
+            pt("Wall of Sound", 0.5, 0.85, 0.4, 1, 3, 4, false, Some(2)),
+            pt("Dream Verse", 0.3, 0.35, 0.2, 0, 1, 1, false, Some(1)),
+            pt("Floor Tom Haze", 0.35, 0.55, 0.2, 0, 1, 1, false, Some(3)),
+            pt("Swirl", 0.6, 0.7, 0.5, 2, 4, 2, false, Some(2)),
+            pt("Glide", 0.4, 0.5, 0.3, 1, 2, 1, false, None),
+            pt("Overdrive Fade", 0.8, 1.0, 0.9, 4, 4, 4, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Funk",
+        drummer: "Otis",
+        tag: "Funk",
+        blurb: "Syncopated kicks, busy ghost notes and a sixteenth-note hi-hat that never lets go.",
+        tempo: 100.0,
+        swing: 0.1,
+        swing16: true,
+        kicks: ["x.........x.....", "x.....x...x.....", "x..x......x..x..", "x..x..x...x..x..", "x.xx..x..xx..x.x"],
+        snares: [".g..X..g.g..X..g", ".g..X..g.g..X..g", "gg.gX..g.g.gX..g", ".g.gX.gg.g.gX.gg", "ggggXgggggggXggg"],
+        hats: ["X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "XxxxXxxoXxxxXxxo", "XxXxXxXxXxXxXxXo", "XxxoXxxxXxxoXxxx"],
+        perc: PercKind::Cowbell,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.55,
+        kit: 0,
+        big_snare: false,
+        color: [230, 110, 40],
+        presets: [
+            pt("Tight Pocket", 0.55, 0.55, 0.25, 1, 1, 0, false, None),
+            pt("Breakbeat", 0.7, 0.75, 0.4, 3, 2, 1, false, None),
+            pt("Ghost Town", 0.6, 0.4, 0.2, 2, 1, 0, false, None),
+            pt("Street Strut", 0.65, 0.7, 0.45, 2, 3, 1, true, None),
+            pt("Chicken Scratch", 0.75, 0.65, 0.3, 3, 4, 1, false, None),
+            pt("Jam Out", 0.9, 0.9, 0.7, 4, 4, 3, true, Some(2)),
+        ],
+    },
+    Style {
+        genre: "R&B",
+        drummer: "Della",
+        tag: "60s Soul",
+        blurb: "Snare on every beat, tambourine riding along and a bouncing kick: classic soul.",
+        tempo: 112.0,
+        swing: 0.05,
+        swing16: false,
+        kicks: ["x.......x.......", "x.....x.x.......", "x..x..x.x.......", "x..x..x.x..x....", "x..x..x.x..x..x."],
+        snares: ["....X.......X...", "X...X...X...X...", "X...X...X...X...", "X...X...X...X..g", "X..gX...X..gX..g"],
+        hats: ["x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "X.x.X.x.X.x.X.o.", "XxxxXxxxXxxxXxxx", "X.o.X.o.X.o.X.o."],
+        perc: PercKind::Tambourine,
+        perc_default: true,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.4,
+        kit: 0,
+        big_snare: false,
+        color: [200, 90, 120],
+        presets: [
+            pt("Hit Factory", 0.45, 0.7, 0.3, 1, 1, 1, true, None),
+            pt("Four on the Snare", 0.5, 0.75, 0.3, 2, 1, 1, true, None),
+            pt("Soul Ballad", 0.3, 0.35, 0.2, 0, 0, 1, true, None),
+            pt("Dance Party", 0.6, 0.85, 0.4, 3, 2, 2, true, Some(1)),
+            pt("Sweet Sway", 0.4, 0.6, 0.25, 1, 1, 1, true, None),
+            pt("Big Finale", 0.8, 0.95, 0.8, 4, 3, 3, true, Some(2)),
+        ],
+    },
+    Style {
+        genre: "Country",
+        drummer: "Boone",
+        tag: "Train Beat Country",
+        blurb: "Chugging snare train beats, two-step kicks and side stick when it's quiet.",
+        tempo: 140.0,
+        swing: 0.08,
+        swing16: true,
+        kicks: ["x.......x.......", "x...x...x...x...", "x.....x.x.......", "x..x....x..x....", "x.xx..x.x.xx..x."],
+        snares: ["....X.......X...", "g.g.X.g.g.g.X.g.", "ggggXgggggggXggg", "gggXXgggggggXggX", "ggXgXggXggXgXggX"],
+        hats: ["x...x...x...x...", "x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "X.o.X.o.X.o.X.o."],
+        perc: PercKind::Shaker,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: true,
+        fill_busy: 0.4,
+        kit: 0,
+        big_snare: false,
+        color: [190, 140, 80],
+        presets: [
+            pt("Two-Step", 0.35, 0.5, 0.25, 0, 1, 1, false, None),
+            pt("Train Beat", 0.6, 0.65, 0.3, 2, 1, 1, false, None),
+            pt("Honky Tonk", 0.5, 0.7, 0.35, 1, 2, 2, true, None),
+            pt("Campfire Ballad", 0.25, 0.3, 0.15, 0, 0, 1, true, None),
+            pt("Freight Train", 0.75, 0.85, 0.5, 3, 1, 2, false, Some(1)),
+            pt("Barn Burner", 0.9, 1.0, 0.8, 4, 3, 4, true, Some(2)),
+        ],
+    },
+    Style {
+        genre: "Reggae",
+        drummer: "Kofi",
+        tag: "One Drop Reggae",
+        blurb: "Kick and snare together on beat three, lazy swung hats, lots of space.",
+        tempo: 76.0,
+        swing: 0.25,
+        swing16: true,
+        kicks: ["........x.......", "........x.......", "........x.......", "x.......x.......", "x...x...x...x..."],
+        snares: ["........X.......", "........X.......", "........X......g", "....g...X.....g.", "..g.g...X.g...g."],
+        hats: ["..x...x...x...x.", "x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "XxXxXxXxXxXxXxXx", "x.o.x.o.x.o.x.o."],
+        perc: PercKind::Shaker,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: true,
+        fill_busy: 0.35,
+        kit: 0,
+        big_snare: false,
+        color: [80, 170, 80],
+        presets: [
+            pt("One Drop", 0.4, 0.45, 0.25, 1, 1, 0, false, None),
+            pt("Rockers", 0.55, 0.6, 0.3, 3, 2, 1, false, None),
+            pt("Steppers", 0.5, 0.7, 0.3, 4, 1, 1, false, None),
+            pt("Dub Space", 0.3, 0.35, 0.15, 0, 0, 1, false, None),
+            pt("Roots", 0.45, 0.5, 0.25, 2, 1, 0, true, None),
+            pt("Riddim Fill", 0.7, 0.7, 0.7, 2, 3, 2, false, Some(2)),
+        ],
+    },
+    Style {
+        genre: "Jazz",
+        drummer: "Ellis",
+        tag: "Swing Jazz",
+        blurb: "Swinging ride pattern, feathered kick, hat on two and four, conversational snare comping.",
+        tempo: 140.0,
+        swing: 0.65,
+        swing16: false,
+        kicks: ["x...............", "x.......x.......", "x.........x.....", "x..x......x.....", "x.....x..x...x.."],
+        snares: ["................", "..........g.....", "...g......g..g..", ".g....g...g..g..", "...gx.g..g.gx..g"],
+        hats: ["....x.......x...", "....x.......x...", "....x.......x...", "x...x...x...x...", "x...x...x...x..."],
+        perc: PercKind::Shaker,
+        perc_default: false,
+        ride_default: true,
+        clap_snare: false,
+        soft_sidestick: true,
+        fill_busy: 0.5,
+        kit: 0,
+        big_snare: false,
+        color: [100, 140, 200],
+        presets: [
+            pt("Medium Swing", 0.5, 0.45, 0.3, 1, 1, 3, false, None),
+            pt("Ballad", 0.3, 0.25, 0.15, 0, 1, 2, false, None),
+            pt("Up Tempo", 0.7, 0.7, 0.4, 2, 1, 4, false, None),
+            pt("Bebop Comping", 0.8, 0.55, 0.5, 4, 1, 3, false, None),
+            pt("Two Feel", 0.35, 0.4, 0.2, 0, 1, 2, false, None),
+            pt("Trading Fours", 0.85, 0.75, 0.9, 3, 1, 4, false, Some(2)),
+        ],
+    },
+];
+
+pub fn apply_preset(perf: &mut Perf, pr: &Preset) {
+    perf.complexity = pr.x;
+    perf.loudness = pr.y;
+    perf.fills = pr.fills;
+    perf.kick_snare.var = pr.ks;
+    perf.hihat.var = pr.hat;
+    perf.cymbals.var = pr.cym;
+    perf.perc.on = pr.perc;
+    if let Some(t) = pr.toms {
+        perf.toms.on = true;
+        perf.toms.var = t;
+    }
+}
+
+pub struct Rng(u64);
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) ^ 0xD1B54A32D192ED03);
+        r.next();
+        r
+    }
+    pub fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    pub fn f(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    pub fn chance(&mut self, p: f32) -> bool {
+        self.f() < p
+    }
+    pub fn pm(&mut self) -> f32 {
+        self.f() * 2.0 - 1.0
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Section {
+    pub name: String,
+    pub bars: u32,
+    pub perf: Perf,
+    pub seed: u64,
+    #[serde(default)]
+    pub meter: Meter,
+}
+
+/// Time signature of a section.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum Meter {
+    #[default]
+    Four,
+    Three,
+    SixEight,
+}
+
+impl Meter {
+    pub const ALL: [Meter; 3] = [Meter::Four, Meter::Three, Meter::SixEight];
+    pub fn label(self) -> &'static str {
+        match self {
+            Meter::Four => "4/4",
+            Meter::Three => "3/4",
+            Meter::SixEight => "6/8",
+        }
+    }
+    /// 16th notes per bar.
+    pub fn steps(self) -> usize {
+        match self {
+            Meter::Four => 16,
+            Meter::Three | Meter::SixEight => 12,
+        }
+    }
+    pub fn bar_ticks(self) -> u32 {
+        self.steps() as u32 * STEP
+    }
+    /// 16ths per felt beat: a quarter note, or a dotted quarter in 6/8.
+    pub fn group(self) -> usize {
+        if self == Meter::SixEight { 6 } else { 4 }
+    }
+    /// Where the backbeat (snare) lands.
+    pub fn backbeats(self) -> &'static [usize] {
+        match self {
+            Meter::Four => &[4, 12],
+            Meter::Three => &[8],
+            Meter::SixEight => &[6],
+        }
+    }
+    /// Steps a count-in click lands on.
+    pub fn clicks(self) -> &'static [usize] {
+        match self {
+            Meter::Four => &[0, 4, 8, 12],
+            Meter::Three => &[0, 4, 8],
+            Meter::SixEight => &[0, 2, 4, 6, 8, 10],
+        }
+    }
+    /// MIDI time-signature numerator and denominator power of two.
+    pub fn midi(self) -> (u8, u8) {
+        match self {
+            Meter::Four => (4, 2),
+            Meter::Three => (3, 2),
+            Meter::SixEight => (6, 3),
+        }
+    }
+}
+
+/// Kick, snare and hi-hat patterns for one bar in this meter. 4/4 uses the
+/// drummer's own patterns; 3/4 and 6/8 are adapted from them.
+fn meter_patterns(style: &Style, meter: Meter, ki: usize, kv: usize, hi: usize) -> (String, String, String) {
+    match meter {
+        Meter::Four => (style.kicks[kv].to_string(), style.snares[ki].to_string(), style.hats[hi].to_string()),
+        Meter::Three => {
+            // the first two beats of their groove, then a backbeat on 3
+            let waltz = matches!(style.genre, "Country" | "Jazz" | "Songwriter" | "Reggae");
+            let k4 = style.kicks[kv].as_bytes();
+            let s4 = style.snares[ki].as_bytes();
+            let mut k: Vec<u8> = k4[..8].to_vec();
+            k.extend_from_slice(b"....");
+            if ki >= 3 && k4[10] != b'.' {
+                k[10] = b'x';
+            }
+            let mut sn: Vec<u8> = vec![b'.'; 12];
+            for i in 0..12 {
+                if s4[i] == b'g' && i != 4 && i != 8 {
+                    sn[i] = b'g';
+                }
+            }
+            sn[8] = b'X';
+            if waltz {
+                sn[4] = b'x';
+                k[4] = b'.';
+            } else {
+                sn[4] = if s4[4] == b'X' && ki >= 2 { b'g' } else { sn[4] };
+            }
+            let h = style.hats[hi][..12].to_string();
+            (String::from_utf8(k).unwrap(), String::from_utf8(sn).unwrap(), h)
+        }
+        Meter::SixEight => {
+            // two dotted-quarter pulses: kick on 1, snare on 4
+            let k = ["x...........", "x.........x.", "x...x.......", "x...x.....x.", "x.x.x.....x."][kv.min(4)];
+            let sn = ["......X.....", "......X.....", "......X...g.", "..g...X...g.", "..g...X.g.g."][ki.min(4)];
+            let h = ["X.x.x.X.x.x.", "X.x.x.X.x.x.", "X.x.x.X.x.o.", "X.xxx.X.xxx.", "XxxxxxXxxxxo"][hi.min(4)];
+            (k.into(), sn.into(), h.into())
+        }
+    }
+}
+
+fn ch(pat: &str, i: usize) -> u8 {
+    let b = pat.as_bytes();
+    b[i % b.len()]
+}
+
+fn base_vel(c: u8) -> f32 {
+    match c {
+        b'X' => 116.0,
+        b'x' | b'o' => 92.0,
+        b'H' => 112.0,
+        b'h' => 86.0,
+        b'g' => 34.0,
+        _ => 0.0,
+    }
+}
+
+struct Bar<'a> {
+    out: &'a mut Vec<(u8, Piece, f32, i16)>, // step, piece, velocity, tick offset
+}
+impl Bar<'_> {
+    fn hit(&mut self, step: usize, piece: Piece, vel: f32) {
+        self.hit_off(step, piece, vel, 0);
+    }
+    fn hit_off(&mut self, step: usize, piece: Piece, vel: f32, off: i16) {
+        if vel > 0.0 {
+            self.out.push((step as u8, piece, vel, off));
+        }
+    }
+    /// A flam: a soft grace stroke just before the main one.
+    fn flam(&mut self, step: usize, piece: Piece, vel: f32) {
+        self.hit_off(step, piece, vel * 0.42, -16);
+        self.hit(step, piece, vel);
+    }
+}
+
+fn vary(var: u8, complexity: f32) -> usize {
+    let shift = ((complexity - 0.5) * 2.2).round() as i32;
+    (var as i32 + shift).clamp(0, 4) as usize
+}
+
+fn feel_pattern(pat: &str, feel: TimeFeel, bar: u32, step: usize) -> u8 {
+    let n = pat.len();
+    match feel {
+        TimeFeel::Normal => ch(pat, step),
+        TimeFeel::Double => ch(pat, step * 2),
+        TimeFeel::Half => {
+            if step % 2 == 1 {
+                b'.'
+            } else {
+                ch(pat, (step + n * (bar as usize % 2)) / 2)
+            }
+        }
+    }
+}
+
+/// One bar's groove (no fill). `fill_from` = step where a fill takes over.
+fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32, fill_from: usize, b: &mut Bar) {
+    let n = meter.steps();
+    let bb = meter.backbeats();
+    let cx = perf.complexity;
+    let loud = perf.loudness;
+    let loud_scale = 0.5 + 0.55 * loud;
+
+    // Kick & snare
+    if perf.kick_snare.on {
+        let ki = vary(perf.kick_snare.var, cx);
+        // Real drummers rarely play the same bar twice: odd bars borrow a
+        // neighbouring kick figure, more often the more restless they are.
+        let kv = if bar % 2 == 1 && rng.chance(perf.variation * 0.8) {
+            if ki < 4 && (ki == 0 || rng.chance(0.5)) { ki + 1 } else { ki - 1 }
+        } else {
+            ki
+        };
+        let hv = (perf.hihat.var as usize + if cx > 0.8 { 1 } else { 0 }).min(4);
+        let (kick, snare, _) = meter_patterns(style, meter, ki, kv, hv);
+        let (kick, snare) = (kick.as_str(), snare.as_str());
+        // end-of-phrase pickup into the next bar
+        if fill_from == n && bar % 4 == 3 && rng.chance(perf.variation * (0.3 + 0.5 * loud)) {
+            if rng.chance(0.5) {
+                b.hit(n - 1, Piece::Kick, 92.0 * loud_scale);
+            } else {
+                b.hit(n - 2, Piece::Snare, 70.0 * loud_scale);
+                b.hit(n - 1, Piece::Snare, 84.0 * loud_scale);
+            }
+        }
+        let use_stick = style.soft_sidestick && loud < 0.3;
+        for s in 0..n {
+            let k = feel_pattern(kick, perf.feel, bar, s);
+            let sn = if perf.feel == TimeFeel::Half {
+                // half time: one backbeat on 3
+                if s == n / 2 { b'X' } else if ch(snare, s) == b'g' { b'g' } else { b'.' }
+            } else {
+                feel_pattern(snare, perf.feel, bar, s)
+            };
+            if s >= fill_from && s != fill_from {
+                if k != b'.' && s % 4 == 0 {
+                    b.hit(s, Piece::Kick, 90.0 * loud_scale);
+                }
+                continue;
+            }
+            if k != b'.' {
+                b.hit(s, Piece::Kick, (base_vel(k).max(96.0)) * loud_scale);
+            } else if s % 4 != 0 && sn == b'.' && rng.chance(cx * cx * 0.18) {
+                b.hit(s, Piece::Kick, 70.0 * loud_scale);
+            }
+            match sn {
+                b'X' | b'x' => {
+                    let v = base_vel(sn) * loud_scale;
+                    if use_stick {
+                        b.hit(s, Piece::SideStick, v);
+                    } else if style.clap_snare {
+                        b.hit(s, Piece::Clap, v);
+                        if loud > 0.6 {
+                            b.hit(s, Piece::Snare, v * 0.7);
+                        }
+                    } else {
+                        b.hit(s, Piece::Snare, v);
+                    }
+                }
+                b'g' => {
+                    if rng.chance(0.35 + perf.ghost * 0.65) && !use_stick {
+                        b.hit(s, Piece::Snare, 30.0 + 14.0 * perf.ghost);
+                    }
+                }
+                _ => {
+                    // ghost notes cluster around the backbeat: the 16th just
+                    // before it is the favourite spot, then the "a" before 1 and 3
+                    let w = if meter != Meter::Four {
+                        if bb.iter().any(|&x| s + 1 == x || s == x + 2) { 0.9 } else if s % 2 == 1 { 0.4 } else { 0.15 }
+                    } else {
+                        match s {
+                            3 | 11 => 1.0,
+                            7 | 15 => 0.8,
+                            9 => 0.6,
+                            6 | 14 => 0.45,
+                            5 | 13 => 0.25,
+                            _ => 0.1,
+                        }
+                    };
+                    if !use_stick && !style.clap_snare && k == b'.' && rng.chance(perf.ghost * cx * 0.4 * w) {
+                        b.hit(s, Piece::Snare, 22.0 + 14.0 * perf.ghost + rng.pm() * 5.0);
+                    }
+                }
+            }
+        }
+    }
+
+    // Time keeping: hi-hat, or ride when the hi-hat is off
+    let stop = fill_from;
+    if perf.hihat.on {
+        let hi = (perf.hihat.var as usize + if cx > 0.8 { 1 } else { 0 }).min(4);
+        let (_, _, pat) = meter_patterns(style, meter, 0, 0, hi);
+        let pat = pat.as_str();
+        for s in 0..stop.min(n) {
+            let c = feel_pattern(pat, if perf.feel == TimeFeel::Half { TimeFeel::Normal } else { perf.feel }, bar, s);
+            let mut v = base_vel(c) * loud_scale * 0.85;
+            if v <= 0.0 {
+                continue;
+            }
+            v += rng.pm() * 6.0 * perf.humanize;
+            let open_wanted = c == b'o' && rng.chance(0.25 + perf.hat_open * 0.75);
+            let washy = loud > 0.85 && perf.hat_open > 0.6 && s % 2 == 0 && rng.chance(0.3);
+            if c == b'H' || c == b'h' {
+                // loose, washy half-open hats; tighten them when the hat slider is closed
+                if perf.hat_open < 0.15 {
+                    b.hit(s, Piece::HatClosed, v);
+                } else if perf.hat_open > 0.85 && c == b'H' && rng.chance(0.3) {
+                    b.hit(s, Piece::HatOpen, v);
+                } else {
+                    b.hit(s, Piece::HatHalf, v);
+                }
+            } else if washy && style.big_snare {
+                b.hit(s, Piece::HatHalf, v);
+            } else if open_wanted || washy {
+                b.hit(s, Piece::HatOpen, v);
+            } else if c == b'o' {
+                b.hit(s, Piece::HatClosed, v);
+            } else {
+                b.hit(s, Piece::HatClosed, v);
+            }
+            // hip-hop style rolls at high complexity
+            if hi == 4 && style.genre == "Hip Hop" && s % 4 == 3 && rng.chance(0.5) {
+                b.hit(s, Piece::HatClosed, v * 0.6); // doubled = 32nd feel via swing offset
+            }
+        }
+        if loud < 0.35 && !perf.cymbals.on {
+            for &s in bb {
+                if s < stop {
+                    b.hit(s, Piece::HatPedal, 60.0);
+                }
+            }
+        }
+    } else if perf.cymbals.on {
+        let v = perf.cymbals.var;
+        for s in 0..stop.min(n) {
+            let on = match v {
+                0 => s % 8 == 0,
+                1 => s % 4 == 0,
+                2 => s % 2 == 0,
+                3 => s % 2 == 0 || (s % 4 == 3 && style.swing > 0.2),
+                _ => s % 2 == 0 || s % 4 == 3,
+            };
+            if on {
+                let acc = if s % 4 == 0 { 100.0 } else { 78.0 };
+                if v >= 4 && loud > 0.75 && s % 4 == 0 {
+                    b.hit(s, Piece::Crash, acc * loud_scale * 0.8);
+                } else if cx > 0.75 && s % 4 == 0 && rng.chance(0.4) {
+                    b.hit(s, Piece::RideBell, acc * loud_scale * 0.85);
+                } else {
+                    b.hit(s, Piece::Ride, acc * loud_scale);
+                }
+            }
+        }
+        if loud > 0.3 {
+            for &s in bb {
+                if s < stop {
+                    b.hit(s, Piece::HatPedal, 55.0 + 20.0 * loud);
+                }
+            }
+        }
+    }
+
+    // Accent crashes inside the section
+    let every = if perf.cymbals.var >= 4 { 2 } else { 4 };
+    if perf.cymbals.on && perf.hihat.on && perf.cymbals.var >= 3 && bar % every == 0 && bar > 0 {
+        b.hit(0, Piece::Crash, 100.0 * loud_scale);
+    }
+
+    // Toms groove (higher settings)
+    if perf.toms.on && perf.toms.var >= 3 {
+        for s in 0..stop.min(n) {
+            let on = if perf.toms.var == 3 { s % 4 == 2 } else { s % 2 == 0 && s % 4 != 0 };
+            if on && rng.chance(0.4 + cx * 0.5) {
+                b.hit(s, Piece::TomFloor, 80.0 * loud_scale);
+            }
+        }
+    } else if perf.toms.on && perf.toms.var == 2 && loud > 0.75 {
+        for s in [0usize, n / 2] {
+            if s < stop {
+                b.hit(s, Piece::TomFloor, 85.0 * loud_scale);
+            }
+        }
+    }
+
+    // Percussion
+    if perf.perc.on {
+        let pv = perf.perc.var;
+        let back = |s: usize| bb.contains(&s);
+        for s in 0..n {
+            match perf.perc_kind {
+                PercKind::Tambourine => {
+                    let on = match pv {
+                        0 => back(s),
+                        1 => s % 4 == 0 || back(s),
+                        2 => s % 2 == 0,
+                        3 => s % 2 == 0 || (s % 4 == 3 && rng.chance(0.5)),
+                        _ => true,
+                    };
+                    if on {
+                        let acc = if back(s) { 100.0 } else if s % 2 == 0 { 72.0 } else { 48.0 };
+                        b.hit(s, Piece::Tambourine, acc * loud_scale);
+                    }
+                }
+                PercKind::Shaker => {
+                    let on = match pv {
+                        0 => s % 4 == 2,
+                        1 | 2 => s % 2 == 0,
+                        _ => true,
+                    };
+                    if on {
+                        let acc = if s % 4 == 2 { 90.0 } else if s % 2 == 0 { 70.0 } else { 50.0 };
+                        b.hit(s, Piece::Shaker, acc * loud_scale);
+                    }
+                }
+                PercKind::Clap => {
+                    let on = match pv {
+                        0 | 1 => back(s),
+                        2 => back(s) || s == n - 1,
+                        _ => back(s) || s == n - 1 || s == n / 2 - 1,
+                    };
+                    if on {
+                        b.hit(s, Piece::Clap, 95.0 * loud_scale);
+                    }
+                }
+                PercKind::Cowbell => {
+                    let on = match pv {
+                        0 => s % 8 == 0,
+                        1 => s % 4 == 0,
+                        2 => s % 2 == 0,
+                        _ => s % 2 == 0 || s == 3 || s == 11,
+                    };
+                    if on {
+                        b.hit(s, Piece::Cowbell, if s % 4 == 0 { 96.0 } else { 70.0 } * loud_scale);
+                    }
+                }
+                PercKind::Congas => {
+                    // tumbao-like
+                    let pat_hi = ["......x.......x.", "...x..x....x..x.", "..xx..x...xx..x.", "x.xx.xx.x.xx.xx.", "xxxx.xxxxxxx.xxx"][pv.min(4) as usize];
+                    let pat_lo = "..............x.";
+                    if ch(pat_hi, s) != b'.' {
+                        b.hit(s, Piece::CongaHi, if s % 4 == 2 { 98.0 } else { 70.0 } * loud_scale);
+                    }
+                    if ch(pat_lo, s) != b'.' || (pv >= 3 && s == 7) {
+                        b.hit(s, Piece::CongaLo, 96.0 * loud_scale);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Rhythm cells a drummer builds fills from, one beat (four 16ths) each,
+/// and their 6/8 versions (one dotted quarter, six 16ths).
+const CELLS: [[bool; 4]; 6] = [
+    [true, false, false, false], // quarter
+    [true, false, true, false],  // 8ths
+    [true, false, false, true],  // dotted
+    [true, false, true, true],   // gallop
+    [true, true, false, true],   // reverse gallop
+    [true, true, true, true],    // 16ths
+];
+const CELLS6: [[bool; 6]; 6] = [
+    [true, false, false, false, false, false],
+    [true, false, true, false, true, false],
+    [true, false, false, false, true, false],
+    [true, false, true, false, true, true],
+    [true, true, true, false, true, false],
+    [true, true, true, true, true, true],
+];
+
+/// A fill from step `from` to the end of the bar, played the way drummers
+/// phrase them: one rhythm cell per beat, moving down the kit beat by beat,
+/// accents on the beat, and a crescendo into the next bar.
+fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize, b: &mut Bar) {
+    let n = meter.steps();
+    let g = meter.group();
+    let cx = perf.complexity;
+    let loud = perf.loudness;
+    let loud_scale = 0.55 + 0.5 * loud;
+    let use_toms = perf.toms.on && perf.toms.var > 0;
+    let heavy = style.big_snare && loud > 0.7;
+    let beats = (n - from).div_ceil(g).max(1);
+    // where the fill travels: snare first, then down the toms
+    let route: Vec<Piece> = if !use_toms {
+        vec![Piece::Snare; beats]
+    } else {
+        let all = [Piece::Snare, Piece::TomHigh, Piece::TomMid, Piece::TomFloor];
+        let skip = if beats <= 2 && rng.chance(0.5) { 1 } else { 0 };
+        (0..beats)
+            .map(|i| {
+                let k = if beats == 1 { 0 } else { skip + i * (3 - skip) / (beats - 1).max(1) };
+                all[k.min(3)]
+            })
+            .collect()
+    };
+    // busier players and busier settings reach for denser cells
+    let busy = (0.25 + 0.55 * cx + 0.3 * style.fill_busy).clamp(0.0, 1.0);
+    let leave_space = rng.chance(0.25 + 0.2 * (1.0 - cx));
+    for (bi, drum) in route.iter().enumerate() {
+        let beat_start = from - from % g + bi * g;
+        let pick = if heavy {
+            // big grunge fills: straight, pounding 8ths or quarters
+            if rng.chance(0.65) { 1 } else { 0 }
+        } else {
+            let r = (busy * 5.0 + rng.pm() * 1.4).round().clamp(0.0, 5.0) as usize;
+            // the last beat builds: never sparser than the one before
+            if bi + 1 == beats { r.max(1) } else { r }
+        };
+        let cell: Vec<bool> = if g == 6 { CELLS6[pick].to_vec() } else { CELLS[pick].to_vec() };
+        for (j, on) in cell.iter().enumerate() {
+            let s = beat_start + j;
+            if !(*on || s == from) || s < from || s >= n {
+                continue;
+            }
+            if leave_space && s == n - 1 && beats > 1 {
+                continue; // a breath before the crash
+            }
+            let pos = (s - from) as f32 / (n - from).max(1) as f32;
+            let accent = if j == 0 { 1.0 } else { 0.84 };
+            let v = (78.0 + 36.0 * pos) * accent * loud_scale;
+            // 16th runs split between two drums: R on this drum, L on the next
+            let piece = if pick == 5 && j >= g / 2 && use_toms && bi + 1 < route.len() && rng.chance(0.5) { route[bi + 1] } else { *drum };
+            if j == 0 && rng.chance(0.12 + 0.35 * cx * style.fill_busy) {
+                b.flam(s, piece, v);
+            } else {
+                b.hit(s, piece, v);
+            }
+            if heavy && piece == Piece::Snare && perf.toms.on && rng.chance(0.5) {
+                b.hit(s, Piece::TomFloor, v * 0.9); // snare and floor tom together
+            }
+            if j == 0 || (heavy && j == g / 2) {
+                b.hit(s, Piece::Kick, 92.0 * loud_scale);
+            }
+        }
+    }
+    if perf.hihat.on && from > 0 && from % g == 0 {
+        b.hit(from, Piece::HatPedal, 50.0);
+    }
+}
+
+/// Deterministic hash of an integer to -1..1.
+fn hash_pm(seed: u64, i: i64) -> f32 {
+    let mut x = seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^= x >> 33;
+    (x >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+}
+
+/// Smooth noise over time (in 16th steps): a knot every `period` steps,
+/// eased in between. A drummer's timing and touch drift like this; they
+/// don't jump around at random from note to note.
+fn smooth(seed: u64, pos: f32, period: f32) -> f32 {
+    let x = pos / period;
+    let i = x.floor();
+    let f = x - i;
+    let f = f * f * (3.0 - 2.0 * f);
+    let a = hash_pm(seed, i as i64);
+    let b = hash_pm(seed, i as i64 + 1);
+    a + (b - a) * f
+}
+
+/// Which hand a piece needs (None = a foot, or an overdubbed percussion part).
+fn hand(p: Piece) -> Option<u8> {
+    Some(match p {
+        Piece::Crash => 0,
+        Piece::Snare | Piece::SideStick => 1,
+        Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 2,
+        Piece::Ride | Piece::RideBell => 3,
+        Piece::HatClosed | Piece::HatOpen | Piece::HatHalf => 4,
+        _ => return None,
+    })
+}
+
+/// A drummer has two hands: when a bar asks for more than two drums or
+/// cymbals at once, keep the two that matter most (crash, then snare, toms,
+/// ride, hi-hat). A crash on the downbeat takes the hi-hat hand's place.
+fn two_hands(hits: &mut Vec<(u8, Piece, f32, i16)>) {
+    let steps: Vec<u8> = {
+        let mut v: Vec<u8> = hits.iter().map(|h| h.0).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    for st in steps {
+        // the crash is struck with the hand that was keeping time
+        if hits.iter().any(|h| h.0 == st && h.1 == Piece::Crash) {
+            hits.retain(|h| h.0 != st || !matches!(h.1, Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::Ride | Piece::RideBell));
+        }
+        let mut ranks: Vec<u8> = hits.iter().filter(|h| h.0 == st && h.3 >= 0).filter_map(|h| hand(h.1)).collect();
+        ranks.sort_unstable();
+        ranks.dedup();
+        if ranks.len() > 2 {
+            let keep = [ranks[0], ranks[1]];
+            hits.retain(|h| h.0 != st || hand(h.1).map(|r| keep.contains(&r)).unwrap_or(true));
+        }
+    }
+}
+
+/// Render the whole song (all sections) into time-sorted notes.
+pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
+    let mut evs = Vec::new();
+    let mut start = 0u32;
+    // the drummer's identity seeds their personal pocket and drift
+    let who = style.drummer.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    for (si, sec) in sections.iter().enumerate() {
+        let perf = &sec.perf;
+        let meter = sec.meter;
+        let n = meter.steps();
+        let g = meter.group();
+        let bar_len = meter.bar_ticks();
+        let mut prev_fill = false;
+        for bar in 0..sec.bars {
+            let mut rng = Rng::new(sec.seed ^ ((bar as u64) << 20) ^ ((style.drummer.len() as u64) << 40));
+            let last = bar + 1 == sec.bars;
+            // fill decision
+            let mut fill_from = n;
+            if last && perf.fills > 0.12 {
+                fill_from = if perf.fills < 0.4 {
+                    n - g
+                } else if perf.fills < 0.7 {
+                    n.saturating_sub(2 * g)
+                } else if perf.fills < 0.88 {
+                    n.saturating_sub(3 * g)
+                } else {
+                    0
+                };
+            } else if !last && (bar + 1) % 4 == 0 && perf.fills > 0.5 && rng.chance((perf.fills - 0.5) * 1.6) {
+                fill_from = if perf.fills > 0.8 { n / 2 } else { n - g };
+            } else if !last && (bar + 1) % 2 == 0 && perf.fills > 0.85 && rng.chance(0.4) {
+                fill_from = n - 2;
+            }
+            let mut hits: Vec<(u8, Piece, f32, i16)> = Vec::new();
+            let loud_scale = 0.55 + 0.5 * perf.loudness;
+            {
+                let mut b = Bar { out: &mut hits };
+                if bar == 0 && perf.count_in {
+                    // four stick clicks before the band comes in
+                    for &s in meter.clicks() {
+                        b.hit(s, Piece::SideStick, if s % g == 0 { 100.0 } else { 80.0 });
+                    }
+                } else if last && perf.ending == Ending::Stop {
+                    // band stop: one big hit on the downbeat, then silence
+                    b.hit(0, Piece::Kick, 120.0 * loud_scale);
+                    if perf.cymbals.on {
+                        b.hit(0, Piece::Crash, 122.0 * loud_scale);
+                    }
+                    if perf.toms.on {
+                        b.hit(0, Piece::TomFloor, 105.0 * loud_scale);
+                    }
+                    b.hit(0, Piece::Snare, 110.0 * loud_scale);
+                } else {
+                    groove_bar(style, perf, meter, &mut rng, bar, fill_from, &mut b);
+                    if fill_from < n {
+                        fill_bar(style, perf, meter, &mut rng, fill_from, &mut b);
+                    }
+                    // crash at the start of a new section
+                    if bar == 0 && si > 0 && perf.cymbals.on && perf.crash_entry {
+                        b.hit(0, Piece::Crash, 112.0 * loud_scale);
+                        b.hit(0, Piece::Kick, 112.0 * loud_scale);
+                    } else if prev_fill && perf.cymbals.on && rng.chance(0.75) {
+                        // land the fill on a crash like a drummer would
+                        b.hit(0, Piece::Crash, 104.0 * loud_scale);
+                    }
+                }
+            }
+            two_hands(&mut hits);
+            prev_fill = fill_from < n;
+            let bar_tick = start + bar * bar_len;
+            for (step, piece, vel, off) in hits {
+                let s = step as u32;
+                let mut t = (bar_tick + s * STEP) as f32 + off as f32;
+                // 6/8 already lilts in threes; swing only straight meters
+                let swung = meter != Meter::SixEight && if style.swing16 { s % 2 == 1 } else { s % 4 == 2 };
+                if swung {
+                    t += perf.swing * if style.swing16 { 40.0 } else { 80.0 };
+                }
+                t += perf.push * 10.0;
+                // A real drummer's pocket: hats ride a touch ahead, the backbeat
+                // sits a touch behind, and nothing lands exactly on the grid.
+                let feel = perf.humanize.max(0.15);
+                t += match piece {
+                    Piece::Snare | Piece::Clap | Piece::SideStick if s % 4 == 0 => 5.0 * feel,
+                    Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::Ride => -2.5 * feel,
+                    Piece::Kick => 1.0 * feel,
+                    _ => 0.0,
+                };
+                // Each drummer's own pocket: the same small lean on each 16th
+                // of the beat, bar after bar (that's what a groove is).
+                let gpos = (bar_tick / STEP + s) as f32;
+                if hand(piece).is_some() {
+                    t += hash_pm(who, (s % 4) as i64 + 10 * hand(piece).unwrap_or(0) as i64) * 3.0 * feel;
+                }
+                // The internal clock drifts slowly ahead and behind and all
+                // four limbs move with it; then each hit is a hair off.
+                t += (smooth(who, gpos, 6.0) * 0.6 + smooth(who ^ 0xA5, gpos, 40.0)) * 12.0 * perf.humanize;
+                t += (rng.pm() + rng.pm()) * 0.5 * perf.humanize * 3.5;
+                // dynamics: hats breathe across the bar, phrases lean into the
+                // downbeat, and the last bar builds toward the next section
+                let mut v = vel;
+                let dynr = 0.4 + 1.2 * perf.dynamics;
+                if matches!(piece, Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::Ride) {
+                    // a steady stick pattern: the same accent shape each beat,
+                    // with the overall touch rising and falling over a few bars
+                    v *= 1.0 + 0.05 * dynr * hash_pm(who ^ 7, (s % 4) as i64);
+                    v *= 1.0 + 0.08 * dynr * smooth(who ^ 0x33, gpos, 24.0);
+                    if s % 4 != 0 && s % 2 == 0 {
+                        v *= 0.9;
+                    }
+                }
+                if piece == Piece::Kick && s as usize % g != 0 {
+                    // syncopated kicks are lighter than the ones on the beat
+                    v *= if s % 2 == 0 { 0.92 } else { 0.84 };
+                }
+                if matches!(piece, Piece::Snare | Piece::SideStick) && meter.backbeats().contains(&(s as usize)) && vel > 60.0 {
+                    // most drummers lean a little harder on one of the backbeats
+                    v *= 1.0 + 0.04 * hash_pm(who ^ 0x77, (s / 8) as i64);
+                }
+                if s == 0 && bar % 4 == 0 {
+                    v *= 1.06;
+                }
+                if meter == Meter::SixEight && matches!(piece, Piece::HatClosed | Piece::HatHalf | Piece::Ride) && s % 6 != 0 {
+                    v *= 0.86; // lean on the two big pulses of the bar
+                }
+                let half = (n / 2) as u32;
+                if last && s >= half {
+                    v *= 1.0 + 0.04 * ((s - half) as f32 / half as f32);
+                }
+                let v = 70.0 + (v - 70.0) * (0.8 + 0.4 * perf.dynamics);
+                let v = v + (rng.pm() + rng.pm()) * 0.5 * perf.humanize * 7.0 * dynr;
+                evs.push(Ev {
+                    tick: t.max(0.0) as u32,
+                    piece,
+                    vel: v.clamp(1.0, 127.0) as u8,
+                });
+            }
+        }
+        start += sec.bars * bar_len;
+    }
+    evs.sort_by_key(|e| e.tick);
+    evs
+}
+
+impl Section {
+    pub fn ticks(&self) -> u32 {
+        self.bars * self.meter.bar_ticks()
+    }
+}
+
+pub fn song_ticks(sections: &[Section]) -> u32 {
+    sections.iter().map(Section::ticks).sum()
+}
+
+pub fn section_range(sections: &[Section], i: usize) -> (u32, u32) {
+    let start: u32 = sections[..i].iter().map(Section::ticks).sum();
+    (start, start + sections[i].ticks())
+}
+
+/// Where a tick falls: (section index, bar within it from 0, that bar's
+/// start tick, the section's meter).
+pub fn locate(sections: &[Section], tick: u32) -> (usize, u32, u32, Meter) {
+    let mut start = 0;
+    for (i, s) in sections.iter().enumerate() {
+        let end = start + s.ticks();
+        if tick < end || i + 1 == sections.len() {
+            let bl = s.meter.bar_ticks();
+            let bar = (tick.saturating_sub(start) / bl).min(s.bars.saturating_sub(1));
+            return (i, bar, start + bar * bl, s.meter);
+        }
+        start = end;
+    }
+    (0, 0, 0, Meter::Four)
+}
+
+/// Time-signature changes inside `range`, relative to its start (for MIDI files).
+pub fn meter_changes(sections: &[Section], range: (u32, u32)) -> Vec<(u32, Meter)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut last = None;
+    for s in sections {
+        let end = start + s.ticks();
+        if end > range.0 && start < range.1 && last != Some(s.meter) {
+            out.push((start.saturating_sub(range.0), s.meter));
+            last = Some(s.meter);
+        }
+        start = end;
+    }
+    if out.is_empty() {
+        out.push((0, Meter::Four));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(st: &Style, meter: Meter, f: impl Fn(&mut Perf)) -> Vec<Section> {
+        let names = ["Intro", "Verse", "Chorus", "Bridge", "Outro"];
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let mut perf = Perf::for_style(st);
+                apply_preset(&mut perf, &st.presets[i % 6]);
+                f(&mut perf);
+                if i == 0 {
+                    perf.count_in = true;
+                }
+                if i == 4 {
+                    perf.ending = Ending::Stop;
+                }
+                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter }
+            })
+            .collect()
+    }
+
+    /// Every drummer, meter and a sweep of settings: no panics, notes stay
+    /// inside the song, and nobody plays more than two hand drums at once.
+    #[test]
+    fn every_drummer_every_meter() {
+        for st in STYLES {
+            for meter in Meter::ALL {
+                for (x, y, fills) in [(0.0, 0.0, 0.0), (0.5, 0.5, 0.5), (1.0, 1.0, 1.0), (0.9, 0.2, 0.95), (0.1, 0.95, 0.3)] {
+                    for feel in [TimeFeel::Normal, TimeFeel::Half, TimeFeel::Double] {
+                        let secs = song(st, meter, |p| {
+                            p.complexity = x;
+                            p.loudness = y;
+                            p.fills = fills;
+                            p.feel = feel;
+                            p.toms.on = true;
+                            p.toms.var = 4;
+                            p.perc.on = true;
+                        });
+                        let evs = render_song(st, &secs);
+                        let end = song_ticks(&secs);
+                        assert!(!evs.is_empty(), "{} {:?} silent", st.drummer, meter);
+                        assert!(evs.windows(2).all(|w| w[0].tick <= w[1].tick));
+                        assert!(evs.iter().all(|e| e.tick < end + STEP), "{} {:?}: note past the end", st.drummer, meter);
+                        assert!(evs.iter().all(|e| e.vel >= 1 && e.vel <= 127));
+                        // hands: count distinct hand pieces per 16th
+                        let mut at: std::collections::HashMap<u32, Vec<u8>> = Default::default();
+                        for e in &evs {
+                            if let Some(h) = hand(e.piece) {
+                                let slot = (e.tick + STEP / 2) / STEP;
+                                let v = at.entry(slot).or_default();
+                                if !v.contains(&h) {
+                                    v.push(h);
+                                }
+                            }
+                        }
+                        let worst = at.values().map(|v| v.len()).max().unwrap_or(0);
+                        assert!(worst <= 2, "{} {:?} x={x} y={y}: {worst} hands at once", st.drummer, meter);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn meter_lengths_and_locate() {
+        let st = &STYLES[0];
+        let mut secs = song(st, Meter::Four, |_| {});
+        secs[1].meter = Meter::Three;
+        secs[2].meter = Meter::SixEight;
+        let (a, b) = section_range(&secs, 2);
+        assert_eq!(b - a, secs[2].bars * 12 * STEP);
+        let (i, bar, start, m) = locate(&secs, a + 13 * STEP);
+        assert_eq!((i, bar, start, m), (2, 1, a + 12 * STEP, Meter::SixEight));
+        let ch = meter_changes(&secs, (0, song_ticks(&secs)));
+        assert_eq!(ch.iter().map(|c| c.1).collect::<Vec<_>>(), vec![Meter::Four, Meter::Three, Meter::SixEight, Meter::Four]);
+    }
+
+    /// Same settings give the same performance (DAW projects reload identically).
+    #[test]
+    fn deterministic() {
+        let st = &STYLES[8];
+        let secs = song(st, Meter::Four, |_| {});
+        let a: Vec<(u32, u8)> = render_song(st, &secs).iter().map(|e| (e.tick, e.vel)).collect();
+        let b: Vec<(u32, u8)> = render_song(st, &secs).iter().map(|e| (e.tick, e.vel)).collect();
+        assert_eq!(a, b);
+    }
+}

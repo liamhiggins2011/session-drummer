@@ -1,0 +1,76 @@
+![Session Drummer](promo/banner.png)
+
+# Session Drummer
+
+Session Drummer is a virtual drummer for any DAW. You pick a drummer and a style, lay out your song's sections, and it plays a human-sounding part that follows your DAW's tempo. Logic Pro has a feature like this. I wanted it everywhere else.
+
+It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file generator. A real recorded drum kit is built in, so there's nothing else to download.
+
+![What it does](promo/features.png)
+
+## What's in it
+
+- 19 drummers across 14 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets.
+- An XY pad for simple to complex and soft to loud, plus knobs for fills and swing.
+- Per-section controls: push/pull, ghost notes, open or closed hi-hat, humanize, bar-to-bar variation and dynamics. There are also per-kit-piece pattern sliders.
+- Song sections (intro, verse, chorus, bridge, outro) with crash on entry, count-in, fills into the next section and stop endings.
+- A built-in kit of 130 hits from the Salamander Drumkit, with velocity layers and alternate takes so repeated hits don't sound identical.
+- A synth kit with a "sound era" picker from the 60s to the 20s that changes tuning, room, gated reverb and tape.
+- Point it at your own folder of WAV or FLAC drum samples if you'd rather use those.
+
+![Works in any DAW](promo/daws.png)
+
+## Getting it into your DAW
+
+**As a plug-in.** Load "Session Drummer" on an instrument or MIDI track. It follows the host's tempo and play position, plays audio, and sends General MIDI drum notes on channel 10, so you can also drive any other drum plug-in with it. Some hosts only accept effects; for those, use "Session Drummer FX", which adds the drums on top of the track's audio.
+
+**As MIDI files.** Save one section or the whole song as a `.mid` file and drag it onto a track. This works in every DAW, Pro Tools and Logic included.
+
+**Standalone (Windows and Linux).** Jam with it on its own, or on Linux use its live MIDI port ("Session Drummer Out") to feed another program.
+
+## Download
+
+Grab the zip for your system from the Releases page.
+
+| System | What's in the download |
+| --- | --- |
+| macOS 13+ (Intel and Apple Silicon) | VST3 + CLAP, double-click installer |
+| Windows 10/11 (64-bit) | Standalone app + VST3 + CLAP |
+| Linux (x86_64) | Standalone app + VST3 + CLAP |
+
+### Mac install
+
+1. Unzip, then right-click `install-mac.command` and choose Open. If macOS doesn't offer an Open button, go to System Settings > Privacy & Security and click Open Anyway.
+2. In Ableton Live, open Settings > Plug-Ins, turn on "Use VST3 Plug-In System Folders" and press Rescan.
+
+The plug-in isn't signed with an Apple developer account. The installer removes the quarantine flag and signs it locally so macOS will load it.
+
+### Windows install
+
+Copy `Session Drummer.vst3` to `C:\Program Files\Common Files\VST3\` and `Session Drummer.clap` to `C:\Program Files\Common Files\CLAP\`, then rescan plug-ins in your DAW. Windows may warn about an unknown publisher the first time you run the app. Click "More info", then "Run anyway".
+
+### Linux install
+
+Copy `Session Drummer.vst3` to `~/.vst3/` and `Session Drummer.clap` to `~/.clap/`. The standalone app runs from anywhere.
+
+## Building from source
+
+You need Rust (stable).
+
+```sh
+cargo run --release                                      # standalone app
+cargo xtask bundle session_drummer_plugin --release      # VST3 + CLAP for this machine
+packaging/install.sh                                     # Linux: build and install everything
+packaging/build-windows.sh                               # Windows zip, cross-built in a container
+packaging/build-mac.sh                                   # Mac zip, cross-built in a container
+```
+
+## How it was made
+
+I built this with Claude, an AI coding assistant. I came up with the idea, the drummers and the sound I wanted, and tested it as I went. Claude wrote most of the code. The grooves are original and weren't copied from any other product.
+
+## Credits and license
+
+- Drum recordings: Salamander Drumkit by Alexander Holm, licensed CC BY-SA 3.0. The sample files stay under that license (see `assets/kit/CREDITS.txt`).
+- Plug-in framework: [nih-plug](https://github.com/robbert-vdh/nih-plug). GUI: [egui](https://github.com/emilk/egui).
+- Session Drummer is licensed GPL-3.0-or-later.

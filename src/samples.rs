@@ -1,0 +1,559 @@
+//! Real recorded drums: loads a folder of WAV/FLAC hits (for example the
+//! Salamander Drumkit), sorts them by drum, loudness layer and alternate take,
+//! and plays them back with velocity layers and round robin.
+
+use crate::groove::{Piece, NPIECE};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::io::Cursor;
+use std::sync::{Arc, OnceLock};
+
+pub struct Sample {
+    pub data: Vec<i16>, // interleaved stereo
+    pub sr: f32,
+    pub frames: usize,
+}
+
+pub struct Layer {
+    pub level: f32, // 0..1, how hard the drum was hit
+    pub takes: Vec<Arc<Sample>>,
+}
+
+pub struct SampleKit {
+    pub name: String,
+    pub folder: PathBuf,
+    /// Velocity layers per piece, softest first.
+    pub pieces: Vec<Vec<Layer>>,
+    /// A second instrument for the same slot (another snare, another crash).
+    pub alt: Vec<Vec<Layer>>,
+    /// Pitch for pieces borrowed from a neighbour (mid tom from high tom).
+    pub pitch: [f32; NPIECE],
+    pub drums: usize,
+    pub files: usize,
+}
+
+impl SampleKit {
+    pub fn has(&self, p: Piece) -> bool {
+        !self.pieces[p.idx()].is_empty()
+    }
+}
+
+fn dyn_level(tok: &str) -> Option<f32> {
+    Some(match tok {
+        "ghost" => 0.12,
+        "ppp" => 0.1,
+        "pp" => 0.22,
+        "p" | "soft" => 0.35,
+        "mp" | "med" | "medium" => 0.52,
+        "mf" => 0.62,
+        "f" | "hard" | "loud" => 0.78,
+        "ff" => 0.95,
+        "fff" => 1.0,
+        _ => return None,
+    })
+}
+
+fn classify(base: &str) -> Option<Piece> {
+    let b = base.to_lowercase();
+    let has = |s: &str| b.contains(s);
+    if has("choke") || has("splash") || has("china") || has("stomp") || has("snareoff") || has("snare2off") {
+        return None;
+    }
+    Some(if has("stick") || has("rim") {
+        Piece::SideStick
+    } else if has("snare") || has("sd_") || b.starts_with("sd") {
+        Piece::Snare
+    } else if has("kick") || has("bassdrum") || b.starts_with("bd") {
+        Piece::Kick
+    } else if has("hihat") || has("hh") || has("hat") {
+        if has("semi") || has("half") {
+            Piece::HatHalf
+        } else if has("open") || has("ohh") {
+            Piece::HatOpen
+        } else if has("foot") || has("pedal") || has("phh") {
+            Piece::HatPedal
+        } else {
+            Piece::HatClosed
+        }
+    } else if has("ride") {
+        if has("crash") {
+            return None;
+        }
+        if has("bell") {
+            Piece::RideBell
+        } else {
+            Piece::Ride
+        }
+    } else if has("crash") {
+        Piece::Crash
+    } else if has("tom") {
+        if has("floor") || has("lo") || has("3") {
+            Piece::TomFloor
+        } else if has("mid") || has("2") {
+            Piece::TomMid
+        } else {
+            Piece::TomHigh
+        }
+    } else if has("tamb") {
+        Piece::Tambourine
+    } else if has("shak") {
+        Piece::Shaker
+    } else if has("clap") {
+        Piece::Clap
+    } else if has("cowbell") {
+        Piece::Cowbell
+    } else if has("conga") {
+        if has("hi") { Piece::CongaHi } else { Piece::CongaLo }
+    } else {
+        return None;
+    })
+}
+
+fn decode(path: &Path, max_secs: f32) -> Option<Sample> {
+    let ext = path.extension()?.to_str()?.to_lowercase();
+    let bytes = std::fs::read(path).ok()?;
+    decode_bytes(&ext, &bytes, max_secs)
+}
+
+fn decode_bytes(ext: &str, bytes: &[u8], max_secs: f32) -> Option<Sample> {
+    let (mut data, sr, ch) = if ext == "flac" {
+        let mut r = claxon::FlacReader::new(Cursor::new(bytes)).ok()?;
+        let info = r.streaminfo();
+        let shift = info.bits_per_sample as i32 - 16;
+        let max = (max_secs * info.sample_rate as f32) as usize * info.channels as usize;
+        let mut v = Vec::with_capacity(max.min(info.samples.unwrap_or(0) as usize * info.channels as usize));
+        for s in r.samples().take(max) {
+            let s = s.ok()?;
+            v.push(if shift >= 0 { (s >> shift) as i16 } else { (s << -shift) as i16 });
+        }
+        (v, info.sample_rate as f32, info.channels as usize)
+    } else if ext == "wav" {
+        let mut r = hound::WavReader::new(Cursor::new(bytes)).ok()?;
+        let spec = r.spec();
+        let max = (max_secs * spec.sample_rate as f32) as usize * spec.channels as usize;
+        let v: Vec<i16> = match spec.sample_format {
+            hound::SampleFormat::Float => r.samples::<f32>().take(max).filter_map(|s| s.ok()).map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect(),
+            hound::SampleFormat::Int => {
+                let shift = spec.bits_per_sample as i32 - 16;
+                r.samples::<i32>().take(max).filter_map(|s| s.ok()).map(|s| if shift >= 0 { (s >> shift) as i16 } else { (s << -shift) as i16 }).collect()
+            }
+        };
+        (v, spec.sample_rate as f32, spec.channels as usize)
+    } else {
+        return None;
+    };
+    // to stereo
+    if ch == 1 {
+        data = data.iter().flat_map(|s| [*s, *s]).collect();
+    } else if ch > 2 {
+        data = data.chunks(ch).flat_map(|c| [c[0], c[1]]).collect();
+    }
+    let frames = data.len() / 2;
+    // short fade at the cut so a trimmed tail doesn't click
+    let fade = (sr * 0.05) as usize;
+    if frames > fade * 2 {
+        for i in 0..fade {
+            let g = i as f32 / fade as f32;
+            let f = frames - 1 - i;
+            data[f * 2] = (data[f * 2] as f32 * g) as i16;
+            data[f * 2 + 1] = (data[f * 2 + 1] as f32 * g) as i16;
+        }
+    }
+    Some(Sample { data, sr, frames })
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect(&p, out, depth + 1);
+        } else if let Some(x) = p.extension().and_then(|x| x.to_str()) {
+            if matches!(x.to_lowercase().as_str(), "wav" | "flac") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+#[path = "builtin_kit.rs"]
+mod builtin_kit;
+
+/// Where one recording comes from: a file on disk or the kit built into the program.
+#[derive(Clone)]
+enum Src {
+    File(PathBuf),
+    Mem(&'static str, &'static [u8]),
+}
+
+impl Src {
+    fn stem(&self) -> String {
+        match self {
+            Src::File(f) => f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+            Src::Mem(n, _) => n.to_string(),
+        }
+    }
+    fn decode(&self, max_secs: f32) -> Option<Sample> {
+        match self {
+            Src::File(f) => decode(f, max_secs),
+            Src::Mem(_, b) => decode_bytes("flac", b, max_secs),
+        }
+    }
+}
+
+/// Name shown for the kit that comes with Session Drummer.
+pub const BUILTIN_NAME: &str = "Built-in Kit (Salamander Drumkit)";
+
+/// The real drum kit compiled into the program (Salamander Drumkit by
+/// Alexander Holm, CC BY-SA 3.0) — works with nothing installed.
+pub fn load_builtin() -> Result<SampleKit, String> {
+    let files = builtin_kit::FILES.iter().map(|(n, b)| Src::Mem(n, b)).collect();
+    load_from(files, BUILTIN_NAME.to_string(), PathBuf::new())
+}
+
+/// The built-in kit, decoded once and shared by every window and every
+/// plug-in instance in the process (about 40 MB decoded).
+pub fn builtin() -> Result<Arc<SampleKit>, String> {
+    static KIT: OnceLock<Arc<SampleKit>> = OnceLock::new();
+    if let Some(k) = KIT.get() {
+        return Ok(k.clone());
+    }
+    let k = Arc::new(load_builtin()?);
+    Ok(KIT.get_or_init(|| k).clone())
+}
+
+/// Load every usable drum hit under `folder`.
+pub fn load(folder: &Path) -> Result<SampleKit, String> {
+    let mut files = Vec::new();
+    collect(folder, &mut files, 0);
+    if files.is_empty() {
+        return Err("no WAV or FLAC files in that folder".into());
+    }
+    let name = std::fs::read_to_string(folder.join("README.md"))
+        .ok()
+        .and_then(|r| r.lines().find(|l| l.starts_with('#')).map(|l| l.trim_start_matches('#').trim().replace("Salmander", "Salamander")))
+        .unwrap_or_else(|| folder.file_name().and_then(|n| n.to_str()).unwrap_or("Sample kit").to_string());
+    load_from(files.into_iter().map(Src::File).collect(), name, folder.to_path_buf())
+}
+
+fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit, String> {
+    // base name -> (piece, [(level, source)])
+    let mut groups: HashMap<String, (Piece, Vec<(f32, Src)>)> = HashMap::new();
+    for f in &files {
+        let stem = f.stem();
+        let mut level = None;
+        let mut keep = Vec::new();
+        for tok in stem.split(|c: char| c == '_' || c == '-' || c == ' ' || c == '.') {
+            let t = tok.to_lowercase();
+            if t.is_empty() || t.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if let Some(l) = dyn_level(&t) {
+                level = Some(l);
+                continue;
+            }
+            if let Some(n) = t.strip_prefix('v').and_then(|n| n.parse::<f32>().ok()) {
+                level = Some((n / 16.0).clamp(0.05, 1.0));
+                continue;
+            }
+            keep.push(tok.to_string());
+        }
+        let base = keep.join("_");
+        let Some(piece) = classify(&base) else { continue };
+        groups.entry(base).or_insert((piece, Vec::new())).1.push((level.unwrap_or(0.7), f.clone()));
+    }
+    // pick the fullest-sounding set for each drum (and keep the runner-up)
+    let mut ranked: Vec<Vec<(i64, String, Vec<(f32, Src)>)>> = (0..NPIECE).map(|_| Vec::new()).collect();
+    for (base, (piece, list)) in groups {
+        let mut score = list.len() as i64 * 1000 - base.len() as i64;
+        // a medium half-open hat sounds most like a real drummer's wash
+        if piece == Piece::HatHalf && (base.contains('3') || base.contains('4')) {
+            score += 100_000 + if base.contains('4') { 10 } else { 0 };
+        }
+        ranked[piece.idx()].push((score, base, list));
+    }
+    let mut chosen: Vec<[Option<Vec<(f32, Src)>>; 2]> = Vec::new();
+    for r in ranked.iter_mut() {
+        r.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let first = r.first().map(|x| x.2.clone());
+        // only keep a runner-up for drums a player really owns two of
+        let second = r.get(1).map(|x| x.2.clone());
+        chosen.push([first, second]);
+    }
+    // decode in parallel
+    let mut jobs: Vec<(usize, usize, f32, Src, f32)> = Vec::new();
+    for (pi, c) in chosen.iter().enumerate() {
+        let piece = Piece::ALL[pi];
+        let want_alt = matches!(piece, Piece::Snare | Piece::Crash);
+        for (slot, list) in c.iter().enumerate() {
+            if slot == 1 && !want_alt {
+                continue;
+            }
+            if let Some(list) = list {
+                let max = match piece {
+                    Piece::Crash | Piece::Ride | Piece::RideBell => 5.0,
+                    Piece::HatOpen | Piece::HatHalf | Piece::TomFloor | Piece::TomMid | Piece::TomHigh => 2.5,
+                    _ => 1.6,
+                };
+                for (lv, p) in list {
+                    jobs.push((pi, slot, *lv, p.clone(), max));
+                }
+            }
+        }
+    }
+    let nthreads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    let jobs = Arc::new(jobs);
+    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for _ in 0..nthreads {
+        let jobs = jobs.clone();
+        let next = next.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut out = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= jobs.len() {
+                    break;
+                }
+                let (pi, slot, lv, p, max) = &jobs[i];
+                if let Some(s) = p.decode(*max) {
+                    out.push((*pi, *slot, *lv, s));
+                }
+            }
+            out
+        }));
+    }
+    let mut pieces: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
+    let mut alt: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
+    let mut count = 0;
+    for h in handles {
+        for (pi, slot, lv, s) in h.join().unwrap_or_default() {
+            count += 1;
+            let layers = if slot == 0 { &mut pieces[pi] } else { &mut alt[pi] };
+            let s = Arc::new(s);
+            match layers.iter_mut().find(|l| (l.level - lv).abs() < 1e-3) {
+                Some(l) => l.takes.push(s),
+                None => layers.push(Layer { level: lv, takes: vec![s] }),
+            }
+        }
+    }
+    for l in alt.iter_mut() {
+        l.sort_by(|a, b| a.level.partial_cmp(&b.level).unwrap());
+    }
+    // no half-open recordings: borrow the open hat (it gets cut short by the next hat)
+    if pieces[Piece::HatHalf.idx()].is_empty() && !pieces[Piece::HatOpen.idx()].is_empty() {
+        pieces[Piece::HatHalf.idx()] = share(&pieces[Piece::HatOpen.idx()]);
+    }
+    for l in pieces.iter_mut() {
+        l.sort_by(|a, b| a.level.partial_cmp(&b.level).unwrap());
+    }
+    let mut pitch = [1.0f32; NPIECE];
+    // Kits with only two toms: make a middle tom from the high one, tuned down.
+    let (hi, mid, lo) = (Piece::TomHigh.idx(), Piece::TomMid.idx(), Piece::TomFloor.idx());
+    if pieces[mid].is_empty() {
+        if !pieces[hi].is_empty() {
+            pieces[mid] = share(&pieces[hi]);
+            pitch[mid] = 0.84;
+        } else if !pieces[lo].is_empty() {
+            pieces[mid] = share(&pieces[lo]);
+            pitch[mid] = 1.18;
+        }
+    }
+    if pieces[hi].is_empty() && !pieces[mid].is_empty() {
+        pieces[hi] = share(&pieces[mid]);
+        pitch[hi] = 1.17 * pitch[mid];
+    }
+    let drums = pieces.iter().filter(|p| !p.is_empty()).count();
+    if drums == 0 {
+        return Err("couldn't recognise any drums from the file names".into());
+    }
+    Ok(SampleKit { name, folder, pieces, alt, pitch, drums, files: count })
+}
+
+fn share(layers: &[Layer]) -> Vec<Layer> {
+    layers.iter().map(|l| Layer { level: l.level, takes: l.takes.clone() }).collect()
+}
+
+fn config_file() -> Option<PathBuf> {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok()?;
+    Some(Path::new(&home).join(".config").join("session-drummer").join("sample-folder.txt"))
+}
+
+pub fn remember(folder: &Path) {
+    if let Some(f) = config_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, folder.to_string_lossy().as_bytes());
+    }
+}
+
+/// The folder chosen last time, or a drum library found in the usual places.
+pub fn find_default() -> Option<PathBuf> {
+    // only a folder the user picked; otherwise the built-in kit plays
+    let f = config_file()?;
+    let p = PathBuf::from(std::fs::read_to_string(f).ok()?.trim());
+    p.is_dir().then_some(p)
+}
+
+/// Forget the chosen folder so the built-in kit is used again.
+pub fn forget() {
+    if let Some(f) = config_file() {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// Where the closed hi-hat sound comes from (`Shared::hat_mode`).
+pub const HAT_KIT: u8 = 0;
+pub const HAT_BUILTIN: u8 = 1;
+pub const HAT_SYNTH: u8 = 2;
+pub const HAT_CUSTOM: u8 = 3;
+pub const HAT_SOURCES: [&str; 4] = ["Kit's own", "Built-in recording", "Synth", "Your own sample"];
+
+/// Real closed hi-hat recordings built into the program (Salamander Drumkit,
+/// CC BY-SA 3.0), so the hat sounds real even with no sample folder installed.
+pub fn builtin_closed_hat() -> Arc<Vec<Layer>> {
+    static HAT: OnceLock<Arc<Vec<Layer>>> = OnceLock::new();
+    HAT.get_or_init(|| {
+        let soft: [&[u8]; 6] = [
+            include_bytes!("../assets/hihat-closed/soft_1.flac"),
+            include_bytes!("../assets/hihat-closed/soft_2.flac"),
+            include_bytes!("../assets/hihat-closed/soft_3.flac"),
+            include_bytes!("../assets/hihat-closed/soft_4.flac"),
+            include_bytes!("../assets/hihat-closed/soft_5.flac"),
+            include_bytes!("../assets/hihat-closed/soft_6.flac"),
+        ];
+        let hard: [&[u8]; 6] = [
+            include_bytes!("../assets/hihat-closed/hard_1.flac"),
+            include_bytes!("../assets/hihat-closed/hard_2.flac"),
+            include_bytes!("../assets/hihat-closed/hard_3.flac"),
+            include_bytes!("../assets/hihat-closed/hard_4.flac"),
+            include_bytes!("../assets/hihat-closed/hard_5.flac"),
+            include_bytes!("../assets/hihat-closed/hard_6.flac"),
+        ];
+        let layer = |level: f32, files: &[&[u8]]| Layer {
+            level,
+            takes: files.iter().filter_map(|b| decode_bytes("flac", b, 2.0)).map(Arc::new).collect(),
+        };
+        Arc::new(vec![layer(0.35, &soft), layer(0.78, &hard)])
+    })
+    .clone()
+}
+
+/// One WAV/FLAC file used as a single-sample closed hi-hat.
+pub fn load_one_shot(path: &Path) -> Result<Arc<Vec<Layer>>, String> {
+    let s = decode(path, 4.0).ok_or("not a WAV or FLAC file this can read")?;
+    if s.frames < 16 {
+        return Err("the file is empty".into());
+    }
+    Ok(Arc::new(vec![Layer { level: 0.75, takes: vec![Arc::new(s)] }]))
+}
+
+/// One playing recorded hit.
+pub struct SVoice {
+    s: Arc<Sample>,
+    pos: f64,
+    rate: f64,
+    gain: f32,
+    pan: f32,
+    send: f32,
+    choke: f32,
+    pub open_hat: bool,
+    pub group: u8,
+}
+
+impl SVoice {
+    pub fn choke(&mut self) {
+        if self.choke == 0.0 {
+            self.choke = 1.0;
+        }
+    }
+    pub fn done(&self) -> bool {
+        self.pos as usize + 1 >= self.s.frames || self.choke > 2000.0
+    }
+    pub fn next(&mut self, out_sr: f32) -> (f32, f32, f32) {
+        let i = self.pos as usize;
+        if i + 1 >= self.s.frames {
+            return (0.0, 0.0, 0.0);
+        }
+        let f = (self.pos - i as f64) as f32;
+        let d = &self.s.data;
+        let l = d[i * 2] as f32 * (1.0 - f) + d[i * 2 + 2] as f32 * f;
+        let r = d[i * 2 + 1] as f32 * (1.0 - f) + d[i * 2 + 3] as f32 * f;
+        self.pos += self.rate * self.s.sr as f64 / out_sr as f64;
+        let mut g = self.gain / 32768.0;
+        if self.choke > 0.0 {
+            self.choke += 1.0;
+            g *= (-(self.choke / out_sr) * 90.0).exp();
+        }
+        let (l, r) = (l * g, r * g);
+        let l2 = l * (1.0 - self.pan).min(1.0);
+        let r2 = r * (1.0 + self.pan).min(1.0);
+        (l2, r2, (l + r) * 0.5 * self.send)
+    }
+}
+
+/// Pick a layer and a take like a sampler does: the layer nearest to how hard
+/// the hit is, a different take from last time, and a gain that blends layers.
+#[allow(clippy::too_many_arguments)]
+pub fn voice(kit: &SampleKit, piece: Piece, vel: u8, rnd: f32, last: &mut [usize; NPIECE], pitch: f32, width: f32, big: bool) -> Option<SVoice> {
+    let alt = &kit.alt[piece.idx()];
+    let use_alt = !alt.is_empty()
+        && match piece {
+            // heavy styles play the deeper, unmuffled snare
+            Piece::Snare => big,
+            // a real kit has two crashes; the drummer moves between them
+            Piece::Crash => (rnd * 7919.0).fract().abs() < 0.4,
+            _ => false,
+        };
+    let layers = if use_alt { alt } else { &kit.pieces[piece.idx()] };
+    layer_voice(layers, piece, vel, rnd, last, kit.pitch[piece.idx()] * pitch, width)
+}
+
+/// Play one hit from a set of velocity layers.
+pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut [usize; NPIECE], rate: f32, width: f32) -> Option<SVoice> {
+    if layers.is_empty() || layers.iter().all(|l| l.takes.is_empty()) {
+        return None;
+    }
+    let v = (vel as f32 / 127.0).clamp(0.02, 1.0);
+    // small random nudge so neighbouring layers mix naturally
+    let target = (v + rnd * 0.06).clamp(0.0, 1.0);
+    let layer = layers
+        .iter()
+        .filter(|l| !l.takes.is_empty())
+        .min_by(|a, b| (a.level - target).abs().partial_cmp(&(b.level - target).abs()).unwrap())
+        .unwrap();
+    let n = layer.takes.len();
+    let mut k = ((rnd * 0.5 + 0.5) * n as f32) as usize % n.max(1);
+    if n > 1 && k == last[piece.idx()] {
+        k = (k + 1) % n;
+    }
+    last[piece.idx()] = k;
+    let gain = ((v / layer.level.max(0.05)).powf(0.7)).clamp(0.35, 1.6) * v.powf(0.35);
+    let pan = match piece {
+        Piece::TomHigh => -0.12,
+        Piece::TomFloor => 0.15,
+        Piece::Tambourine => 0.35,
+        Piece::Shaker => -0.35,
+        _ => 0.0,
+    } * width;
+    let send = match piece {
+        Piece::Kick => 0.2,
+        Piece::Snare | Piece::SideStick | Piece::Clap => 0.8,
+        Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 0.7,
+        Piece::Crash | Piece::Ride | Piece::RideBell => 0.25,
+        _ => 0.3,
+    };
+    Some(SVoice {
+        s: layer.takes[k].clone(),
+        pos: 0.0,
+        rate: rate as f64,
+        gain: gain * 0.55,
+        pan,
+        send,
+        choke: 0.0,
+        open_hat: matches!(piece, Piece::HatOpen | Piece::HatHalf),
+        group: piece.group() as u8,
+    })
+}

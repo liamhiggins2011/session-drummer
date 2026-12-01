@@ -1,0 +1,11 @@
+@import url('https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@800;900&family=Inter:wght@400;500;600&display=block');
+:root{--bg:#18181b;--panel:#232327;--gold:#f2c13d;--gold2:#c8a038;--text:#ecebe8;--dim:#a19f9a}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:Inter,sans-serif;overflow:hidden}
+.grain{position:absolute;inset:0;background:radial-gradient(1200px 600px at 85% 20%,rgba(242,193,61,.10),transparent 60%),radial-gradient(800px 500px at 0% 100%,rgba(242,193,61,.06),transparent 60%)}
+h1,.big{font-family:'Big Shoulders Display',sans-serif;font-weight:900;letter-spacing:.5px;line-height:.9;text-transform:uppercase}
+.gold{color:var(--gold)}
+.chip{display:inline-block;border:1.5px solid var(--gold2);color:var(--gold);border-radius:6px;padding:6px 11px;font-weight:600;font-size:17px;margin:0 7px 8px 0}
+.shot{border-radius:10px;box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.08)}
+.logo{width:58px;height:58px;border-radius:50%;background:var(--gold);display:grid;place-items:center}
+.logo svg{width:40px;height:40px}

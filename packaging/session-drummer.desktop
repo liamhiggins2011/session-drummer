@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Session Drummer
+GenericName=Virtual Drummer
+Comment=A virtual session drummer: pick a drummer, shape the song, play it into any DAW
+Exec=session-drummer
+Icon=session-drummer
+Terminal=false
+Categories=AudioVideo;Audio;Music;Midi;
+Keywords=drums;drummer;midi;groove;beat;daw;
+StartupWMClass=session-drummer

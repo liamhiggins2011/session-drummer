@@ -1,0 +1,203 @@
+// no console window behind the app on Windows (release builds)
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod demo;
+mod engine;
+mod player;
+mod groove;
+mod midifile;
+mod samples;
+mod softrender;
+mod synth;
+mod ui;
+
+pub use eframe::egui;
+use engine::Engine;
+use groove::*;
+use ui::{default_song, style, App};
+use std::sync::Arc;
+use std::time::Duration;
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw(ctx);
+        if let Some(path) = self.shot.clone() {
+            self.frames += 1;
+            ctx.request_repaint();
+            if self.frames >= 120 && !self.shot_sent {
+                self.shot_sent = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            let img = ctx.input(|i| {
+                i.raw.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(image) = img {
+                match save_png(&path, &image) {
+                    Ok(_) => std::process::exit(0),
+                    Err(e) => {
+                        eprintln!("screenshot failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn save_png(path: &str, image: &egui::ColorImage) -> Result<(), String> {
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let [w, h] = image.size;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    let data: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+    writer.write_image_data(&data).map_err(|e| e.to_string())
+}
+
+const W: f32 = 1320.0;
+const H: f32 = 840.0;
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Session Drummer")
+        .with_app_id("session-drummer")
+        .with_inner_size([W, H])
+        .with_min_inner_size([1180.0, 760.0]);
+    if let Some(path) = shot.clone() {
+        // Fallback: if the desktop never draws the window, paint the same UI in memory.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            let mut app = App::new(Engine::new(false), None);
+            let image = softrender::render(W as usize, H as usize, |ctx| app.draw(ctx));
+            match save_png(&path, &image) {
+                Ok(_) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("screenshot failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        });
+        viewport = viewport.with_active(false);
+        #[cfg(target_os = "windows")]
+        {
+            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
+    }
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    if shot.is_some() {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        options.event_loop_builder = Some(Box::new(|b| {
+            b.with_activate_ignoring_other_apps(false);
+        }));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--demo") {
+        let dir = args.get(i + 1).cloned().unwrap_or_else(|| "demos".into());
+        let only = args.get(i + 2).cloned().filter(|o| o != "all");
+        let meter = Meter::ALL.into_iter().find(|m| args.get(i + 3).map(|a| a == m.label()).unwrap_or(false)).unwrap_or_default();
+        if let Err(e) = demo::run(std::path::Path::new(&dir), only.as_deref(), meter) {
+            eprintln!("demo failed: {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+    if args.iter().any(|a| a == "--selftest") {
+        for st in STYLES {
+            for p in st.kicks.iter().chain(st.snares.iter()).chain(st.hats.iter()) {
+                assert_eq!(p.len(), 16, "{} pattern {p}", st.drummer);
+            }
+            assert!(GENRES.contains(&st.genre), "{} genre", st.drummer);
+            let mut secs = default_song(st);
+            for s in secs.iter_mut() { apply_preset(&mut s.perf, &st.presets[5]); s.perf.count_in = true; s.perf.ending = Ending::Stop; }
+            let n = render_song(st, &secs).len();
+            print!("{}:{} ", st.drummer, n);
+        }
+        println!("\n{} drummers, {} genres", STYLES.len(), GENRES.len());
+        {
+            let t0 = std::time::Instant::now();
+            match samples::find_default().map(|f| samples::load(&f)).unwrap_or_else(samples::load_builtin) {
+                Ok(k) => {
+                    println!("samples: {} drums={} files={} in {:.1}s", k.name, k.drums, k.files, t0.elapsed().as_secs_f32());
+                    let k = Arc::new(k);
+                    for p in Piece::ALL {
+                        let layers: Vec<String> = k.pieces[p.idx()].iter().map(|l| format!("{:.2}x{}", l.level, l.takes.len())).collect();
+                        let mut kit = synth::Kit::new();
+                        kit.samples = Some(k.clone());
+                        kit.trigger(p, 100, 0, 3);
+                        let mut peak = 0f32;
+                        for _ in 0..24000 { let (l, r) = kit.next(48000.0, 3); peak = peak.max(l.abs()).max(r.abs()); }
+                        println!("  {:<11} peak={:.2} layers={:?}", p.label(), peak, layers);
+                    }
+                }
+                Err(e) => println!("samples error: {e}"),
+            }
+        }
+        {
+            let hat = samples::builtin_closed_hat();
+            println!("built-in closed hat: {:?}", hat.iter().map(|l| (l.level, l.takes.len(), l.takes.first().map(|t| t.frames))).collect::<Vec<_>>());
+            for mode in 0..3u8 {
+                let mut kit = synth::Kit::new();
+                kit.hat_mode = mode;
+                kit.hat_layers = if mode == samples::HAT_BUILTIN { Some(hat.clone()) } else { None };
+                kit.trigger(Piece::HatClosed, 100, 0, 3);
+                let mut peak = 0f32;
+                for _ in 0..12000 { let (l, r) = kit.next(48000.0, 3); peak = peak.max(l.abs()).max(r.abs()); }
+                println!("  hat mode {} ({}) peak={:.2}", mode, samples::HAT_SOURCES[mode as usize], peak);
+            }
+        }
+        for (ei, e) in synth::ERAS.iter().enumerate() {
+            let mut kit = synth::Kit::new();
+            let (mut peak, mut sum, mut bad) = (0f32, 0f64, false);
+            for i in 0..96000 {
+                if i % 12000 == 0 && i < 48000 {
+                    kit.trigger(Piece::Kick, 110, 0, ei);
+                    kit.trigger(Piece::HatClosed, 90, 0, ei);
+                }
+                if i % 24000 == 12000 && i < 48000 {
+                    kit.trigger(Piece::Snare, 115, 0, ei);
+                    kit.trigger(Piece::TomFloor, 90, 0, ei);
+                }
+                let (l, r) = kit.next(48000.0, ei);
+                bad |= !l.is_finite() || !r.is_finite();
+                peak = peak.max(l.abs()).max(r.abs());
+                sum += (l * l) as f64; if i == 95999 { println!("  tail l={l:.3}"); }
+            }
+            println!("era {} peak={:.2} rms={:.3} finite={}", e.name, peak, (sum / 96000.0).sqrt(), !bad);
+        }
+        let app = App::new(Engine::new(true), None);
+        {
+            let mut sh = app.engine.shared.lock().unwrap();
+            sh.playing = true;
+            sh.sound_on = true;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        let sh = app.engine.shared.lock().unwrap();
+        let hits = sh.last_hit.iter().filter(|t| **t > 0.0).count();
+        println!("audio_ok={} events={} pos={:.0} clock={:.2} pieces_hit={} level={:.3}", sh.audio_ok, app.events.len(), sh.pos, sh.clock, hits, sh.level);
+        println!("{}", app.engine.midi_status.lock().unwrap());
+        let bytes = midifile::write(&app.events, (0, song_ticks(&app.sections)), app.tempo, "test", &meter_changes(&app.sections, (0, song_ticks(&app.sections))));
+        std::fs::write("shots/selftest.mid", &bytes).ok();
+        println!("midi bytes={}", bytes.len());
+        std::process::exit(0);
+    }
+    let audio = shot.is_none();
+    eframe::run_native(
+        "Session Drummer",
+        options,
+        Box::new(move |cc| {
+            style(&cc.egui_ctx);
+            Ok(Box::new(App::new(Engine::new(audio), shot)))
+        }),
+    )
+}

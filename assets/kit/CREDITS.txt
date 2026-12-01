@@ -1,0 +1,4 @@
+Built-in Kit: recordings from the Salamander Drumkit by Alexander Holm,
+licensed CC BY-SA 3.0 (see LICENSE-CC-BY-SA-3.0.txt). Trimmed, faded and
+converted to 44.1 kHz / 16-bit FLAC for Session Drummer. These sample files
+remain under CC BY-SA 3.0.

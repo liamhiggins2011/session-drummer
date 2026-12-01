@@ -1,0 +1,70 @@
+//! `--demo <dir> [name,name…]`: render each drummer's verse + chorus to a WAV
+//! file with the built-in kit, for listening tests without a DAW.
+
+use crate::groove::*;
+use crate::ui::default_song;
+use std::path::Path;
+use std::sync::Arc;
+
+/// The song the app starts with for this drummer, presets applied the same way.
+pub fn song_for(st: &Style) -> Vec<Section> {
+    let mut sections = default_song(st);
+    for sec in sections.iter_mut() {
+        let i = match sec.name.as_str() {
+            "Intro" => 3,
+            "Verse" => 0,
+            "Chorus" => 1,
+            "Bridge" => 2,
+            _ => 5,
+        };
+        apply_preset(&mut sec.perf, &st.presets[i]);
+    }
+    sections
+}
+
+pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let kit = Arc::new(crate::samples::load_builtin()?);
+    let sr = 44100.0f32;
+    for st in STYLES {
+        if let Some(o) = only {
+            if !o.split(',').any(|n| n.eq_ignore_ascii_case(st.drummer)) {
+                continue;
+            }
+        }
+        // verse + chorus + bridge, with the meter each section has
+        let mut sections: Vec<Section> = song_for(st).into_iter().skip(1).take(3).collect();
+        for s in sections.iter_mut() {
+            s.meter = meter;
+        }
+        let evs = render_song(st, &sections);
+        let end = song_ticks(&sections);
+        let tpsec = st.tempo as f64 / 60.0 * PPQ as f64; // ticks per second
+        let total = ((end as f64 / tpsec) + 2.5) * sr as f64;
+        let mut k = crate::synth::Kit::new();
+        k.samples = Some(kit.clone());
+        k.big = st.big_snare;
+        let era = 3;
+        let mut wav = hound::WavWriter::create(
+            dir.join(format!("{:02}-{}-{}.wav", STYLES.iter().position(|s| s.drummer == st.drummer).unwrap_or(0) + 1, st.drummer, st.genre.replace(['&', ' '], ""))),
+            hound::WavSpec { channels: 2, sample_rate: sr as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int },
+        )
+        .map_err(|e| e.to_string())?;
+        let mut next = 0;
+        for i in 0..total as usize {
+            let tick = i as f64 / sr as f64 * tpsec;
+            while next < evs.len() && (evs[next].tick as f64) <= tick {
+                k.trigger(evs[next].piece, evs[next].vel, 0, era);
+                next += 1;
+            }
+            let (l, r) = k.next(sr, era);
+            wav.write_sample((l * 0.9).clamp(-1.0, 1.0).mul_add(32767.0, 0.0) as i16).ok();
+            wav.write_sample((r * 0.9).clamp(-1.0, 1.0).mul_add(32767.0, 0.0) as i16).ok();
+        }
+        wav.finalize().map_err(|e| e.to_string())?;
+        let mid = crate::midifile::write(&evs, (0, end), st.tempo, st.drummer, &meter_changes(&sections, (0, end)));
+        std::fs::write(dir.join(format!("{}.mid", st.drummer)), mid).ok();
+        println!("{} ({}): {} notes", st.drummer, st.genre, evs.len());
+    }
+    Ok(())
+}
