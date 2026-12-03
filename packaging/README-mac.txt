@@ -1,4 +1,5 @@
 SESSION DRUMMER for Mac (Intel + Apple Silicon)
+Audio Unit (Logic Pro, GarageBand, MainStage), VST3 and CLAP
 
 INSTALL
 1. Unzip this folder.
@@ -6,15 +7,27 @@ INSTALL
    (You have to right-click the first time because the file isn't from the App Store.
    On newer macOS, if there's no "Open" button: System Settings > Privacy & Security >
    scroll down > "Open Anyway".)
-3. In Ableton Live: Settings > Plug-Ins > turn on "Use VST3 Plug-In System Folders" > Rescan.
 
-USE IT
-- Make a MIDI track and drag Plug-Ins > VST3 > Session Drummer onto it.
-- Press play in Ableton. The drummer follows Ableton's tempo and position.
-- Click the wrench icon on the device to open the drummer window. Pick a drummer,
-  shape the song sections, and use the XY pad for simple/complex and soft/loud.
-- "Save section as MIDI..." / "Save whole song as MIDI..." write a .mid file you can
-  drag onto any drum rack.
+LOGIC PRO / GARAGEBAND
+- New track > Software Instrument. Click the Instrument slot >
+  AU Instruments > Session Drummer > Session Drummer.
+    Stereo        = the whole kit on one channel.
+    Multi-Output  = full mix on 1-2, then kick, snare, toms, hi-hat, cymbals and
+                    percussion on their own pairs. Click the "+" on the channel
+                    strip to add a fader for each.
+- Press play. The drummer follows Logic's tempo and playhead.
+- Double-click the plug-in slot to open the drummer window.
+- Want Logic's own drum kits instead? "Save section as MIDI..." / "Save whole song
+  as MIDI..." write a .mid file - drag it onto a Drum Kit Designer or Drum Machine
+  Designer track. (Logic doesn't take live MIDI out of a plug-in.)
+- "Session Drummer FX" is under Audio FX > Audio Units > Session Drummer: it plays
+  the drums on top of whatever audio track you put it on.
+- Not in the list? Logic Pro > Settings > Plug-in Manager, select Session Drummer,
+  "Reset & Rescan Selection".
+
+ABLETON LIVE
+Settings > Plug-Ins > turn on "Use Audio Units" or "Use VST3 Plug-In System Folders" >
+Rescan. Drag Session Drummer onto a MIDI track and press play.
 
 DRUM SOUNDS
 The real recorded drum kit is built in - nothing else to download. (Optional: use
@@ -22,7 +35,9 @@ The real recorded drum kit is built in - nothing else to download. (Optional: us
 Drum recordings: Salamander Drumkit by Alexander Holm, CC BY-SA 3.0 (see CREDITS.txt).
 
 IF MAC SAYS IT'S "DAMAGED" OR WON'T LOAD IT
-Open Terminal and run:
-  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"Session Drummer.vst3"
-  codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/VST3/"Session Drummer.vst3"
-Then rescan plug-ins in Ableton.
+Open Terminal and run (for the Audio Unit; swap Components/...component for
+VST3/...vst3 if it's the VST3):
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"Session Drummer.component"
+  codesign --force --deep --sign - ~/Library/Audio/Plug-Ins/Components/"Session Drummer.component"
+  killall -9 AudioComponentRegistrar
+Then rescan plug-ins in your DAW.

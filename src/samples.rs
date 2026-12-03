@@ -30,6 +30,9 @@ pub struct SampleKit {
     pub pitch: [f32; NPIECE],
     pub drums: usize,
     pub files: usize,
+    /// How much snare-wire buzz to add under kick and tom hits. The built-in
+    /// kit is recorded from overheads, so its buzz is already in the recordings.
+    pub buzz: f32,
 }
 
 impl SampleKit {
@@ -56,10 +59,14 @@ fn dyn_level(tok: &str) -> Option<f32> {
 fn classify(base: &str) -> Option<Piece> {
     let b = base.to_lowercase();
     let has = |s: &str| b.contains(s);
-    if has("choke") || has("splash") || has("china") || has("stomp") || has("snareoff") || has("snare2off") {
+    if has("choke") || has("stomp") || has("snareoff") || has("snare2off") {
         return None;
     }
-    Some(if has("stick") || has("rim") {
+    Some(if has("china") {
+        Piece::China
+    } else if has("splash") {
+        Piece::Splash
+    } else if has("stick") || has("rim") {
         Piece::SideStick
     } else if has("snare") || has("sd_") || b.starts_with("sd") {
         Piece::Snare
@@ -171,11 +178,10 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
         let p = e.path();
         if p.is_dir() {
             collect(&p, out, depth + 1);
-        } else if let Some(x) = p.extension().and_then(|x| x.to_str()) {
-            if matches!(x.to_lowercase().as_str(), "wav" | "flac") {
+        } else if let Some(x) = p.extension().and_then(|x| x.to_str())
+            && matches!(x.to_lowercase().as_str(), "wav" | "flac") {
                 out.push(p);
             }
-        }
     }
 }
 
@@ -246,7 +252,7 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
         let stem = f.stem();
         let mut level = None;
         let mut keep = Vec::new();
-        for tok in stem.split(|c: char| c == '_' || c == '-' || c == ' ' || c == '.') {
+        for tok in stem.split(['_', '-', ' ', '.']) {
             let t = tok.to_lowercase();
             if t.is_empty() || t.chars().all(|c| c.is_ascii_digit()) {
                 continue;
@@ -294,7 +300,8 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
             }
             if let Some(list) = list {
                 let max = match piece {
-                    Piece::Crash | Piece::Ride | Piece::RideBell => 8.0,
+                    Piece::Crash | Piece::China | Piece::Ride | Piece::RideBell => 8.0,
+                    Piece::Splash => 3.0,
                     Piece::HatOpen | Piece::HatHalf | Piece::TomFloor | Piece::TomMid | Piece::TomHigh => 2.5,
                     _ => 1.6,
                 };
@@ -370,7 +377,10 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
     if drums == 0 {
         return Err("couldn't recognise any drums from the file names".into());
     }
-    Ok(SampleKit { name, folder, pieces, alt, pitch, drums, files: count })
+    // overhead / room recordings (like Salamander) already carry the snare
+    // buzzing under the kick; close-miked one-shots usually don't
+    let buzz = if name.to_lowercase().contains("salamander") { 0.0 } else { 0.4 };
+    Ok(SampleKit { name, folder, pieces, alt, pitch, drums, files: count, buzz })
 }
 
 fn share(layers: &[Layer]) -> Vec<Layer> {
@@ -464,6 +474,11 @@ pub struct SVoice {
     pub group: u8,
     /// Which physical drum or cymbal this is (piece, and which of two crashes).
     pub kind: u16,
+    /// Where the stick landed: below 0 nearer the centre (darker, fatter),
+    /// above 0 nearer the edge or on the rim (brighter, more ring).
+    tilt: f32,
+    lp: [f32; 2],
+    lp_a: f32,
 }
 
 impl SVoice {
@@ -504,7 +519,17 @@ impl SVoice {
             self.choke += 1.0;
             g *= (-(self.choke / out_sr) * self.choke_rate).exp();
         }
-        let (l, r) = (l * g, r * g);
+        let (mut l, mut r) = (l * g, r * g);
+        if self.tilt != 0.0 {
+            if self.lp_a == 0.0 {
+                self.lp_a = 1.0 - (-std::f32::consts::TAU * 1800.0 / out_sr).exp();
+            }
+            // tilt the tone around ~1.8 kHz: lows stay, highs rise or fall
+            self.lp[0] += self.lp_a * (l - self.lp[0]);
+            self.lp[1] += self.lp_a * (r - self.lp[1]);
+            l += self.tilt * (l - self.lp[0]);
+            r += self.tilt * (r - self.lp[1]);
+        }
         let l2 = l * (1.0 - self.pan).min(1.0);
         let r2 = r * (1.0 + self.pan).min(1.0);
         (l2, r2, (l + r) * 0.5 * self.send)
@@ -527,7 +552,28 @@ pub fn voice(kit: &SampleKit, piece: Piece, vel: u8, rnd: f32, last: &mut [usize
     let layers = if use_alt { alt } else { &kit.pieces[piece.idx()] };
     let mut sv = layer_voice(layers, piece, vel, rnd, last, kit.pitch[piece.idx()] * pitch, width)?;
     sv.kind += use_alt as u16;
+    strike(&mut sv, piece, vel, rnd);
     Some(sv)
+}
+
+/// No two hits land in the same spot: shift the tone, pitch and level a little
+/// per hit, the way the stick wanders across the head.
+pub fn strike(sv: &mut SVoice, piece: Piece, vel: u8, rnd: f32) {
+    // independent-looking numbers from the one random value
+    let a = ((rnd * 104_729.0).fract().abs() * 2.0 - 1.0).clamp(-1.0, 1.0);
+    let b = ((rnd * 7_368_787.0).fract().abs() * 2.0 - 1.0).clamp(-1.0, 1.0);
+    let v = vel as f32 / 127.0;
+    let (spread, hard) = match piece {
+        // the snare shows it most; hard backbeats drift toward the rim
+        Piece::Snare => (0.28, 0.35),
+        Piece::TomHigh | Piece::TomMid | Piece::TomFloor => (0.2, 0.15),
+        Piece::Kick => (0.1, 0.0),
+        Piece::Ride | Piece::Crash | Piece::China | Piece::Splash => (0.15, 0.0),
+        _ => return,
+    };
+    sv.tilt = (a * spread + (v - 0.75).max(0.0) * hard * 4.0 * spread).clamp(-0.4, 0.6);
+    sv.rate *= 1.0 + 0.004 * b as f64;
+    sv.gain *= 1.0 + 0.04 * a * b;
 }
 
 /// Play one hit from a set of velocity layers.
@@ -555,13 +601,14 @@ pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut
         Piece::TomFloor => 0.15,
         Piece::Tambourine => 0.35,
         Piece::Shaker => -0.35,
+        Piece::China => 0.4,
         _ => 0.0,
     } * width;
     let send = match piece {
         Piece::Kick => 0.2,
         Piece::Snare | Piece::SideStick | Piece::Clap => 0.8,
         Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 0.7,
-        Piece::Crash | Piece::Ride | Piece::RideBell => 0.25,
+        Piece::Crash | Piece::China | Piece::Splash | Piece::Ride | Piece::RideBell => 0.25,
         _ => 0.3,
     };
     Some(SVoice {
@@ -576,5 +623,8 @@ pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut
         open_hat: matches!(piece, Piece::HatOpen | Piece::HatHalf),
         group: piece.group() as u8,
         kind: piece.idx() as u16 * 2,
+        tilt: 0.0,
+        lp: [0.0; 2],
+        lp_a: 0.0,
     })
 }

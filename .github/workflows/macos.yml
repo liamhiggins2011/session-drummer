@@ -6,7 +6,7 @@ on:
 
 jobs:
   mac:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -15,16 +15,43 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build universal VST3 + CLAP (Intel and Apple Silicon)
         run: cargo xtask bundle-universal session_drummer_plugin --release
+      - name: Build Audio Unit (wraps the CLAP for Logic / GarageBand)
+        run: |
+          cmake -S packaging/au -B target/au -DCMAKE_BUILD_TYPE=Release \
+                -DSD_CLAP="$PWD/target/bundled/Session Drummer.clap"
+          cmake --build target/au
+          comp="$(find target/au -name 'Session Drummer.component' -type d -prune | head -1)"
+          test -n "$comp" || { echo "no .component built"; exit 1; }
+          cp -R "$comp" target/bundled/
+          plutil -p "target/bundled/Session Drummer.component/Contents/Info.plist"
       - name: Ad-hoc sign
         run: |
-          codesign --force --deep --sign - "target/bundled/Session Drummer.vst3"
-          codesign --force --deep --sign - "target/bundled/Session Drummer.clap"
-          codesign --verify --deep --verbose=2 "target/bundled/Session Drummer.vst3"
+          for b in vst3 clap component; do
+            codesign --force --deep --sign - "target/bundled/Session Drummer.$b"
+            codesign --verify --deep --verbose=2 "target/bundled/Session Drummer.$b"
+          done
           lipo -info "target/bundled/Session Drummer.vst3/Contents/MacOS/Session Drummer"
+          lipo -info "target/bundled/Session Drummer.component/Contents/MacOS/Session Drummer"
+      - name: Validate the Audio Units with Apple's auval (what Logic runs)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "target/bundled/Session Drummer.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | tee auval-list.txt
+          grep -E '^(aumu|aufx) +[^ ]+ +SDrm' auval-list.txt > ours.txt || { echo "Session Drummer AUs not registered"; exit 1; }
+          test "$(wc -l < ours.txt)" -eq 2 || { echo "expected 2 AUs (instrument + FX)"; exit 1; }
+          while read -r type sub manu _; do
+            echo "::group::auval -strict $type $sub $manu"
+            auval -strict -v "$type" "$sub" "$manu" | tee "auval-$type.txt"
+            echo "::endgroup::"
+            grep -q "AU VALIDATION SUCCEEDED" "auval-$type.txt" || { echo "auval FAILED for $type"; exit 1; }
+          done < ours.txt
       - name: Package
         run: |
           mkdir -p "pkg/Session Drummer for Mac"
-          cp -R "target/bundled/Session Drummer.vst3" "target/bundled/Session Drummer.clap" "pkg/Session Drummer for Mac/"
+          cp -R "target/bundled/Session Drummer.vst3" "target/bundled/Session Drummer.clap" \
+                "target/bundled/Session Drummer.component" "pkg/Session Drummer for Mac/"
           cp packaging/README-mac.txt packaging/install-mac.command assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt "pkg/Session Drummer for Mac/"
           chmod +x "pkg/Session Drummer for Mac/install-mac.command"
           cd pkg && ditto -c -k --keepParent "Session Drummer for Mac" "../Session-Drummer-Mac.zip"
@@ -32,3 +59,9 @@ jobs:
         with:
           name: Session-Drummer-Mac
           path: Session-Drummer-Mac.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: auval-logs
+          path: auval-*.txt
+          if-no-files-found: ignore

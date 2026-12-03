@@ -24,6 +24,12 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 
 **As a plug-in.** Load "Session Drummer" on an instrument or MIDI track. It follows the host's tempo and play position, plays audio, and sends General MIDI drum notes on channel 10, so you can also drive any other drum plug-in with it. Some hosts only accept effects; for those, use "Session Drummer FX", which adds the drums on top of the track's audio.
 
+- **Separate outputs.** Outputs 1–2 carry the full mix. The kick, snare, toms, hi-hat, cymbals and percussion each also come out dry on their own stereo pair (outputs 3–14), so you can process and mix them separately in your DAW.
+- **Automation.** Output level and the level of each drum group can be automated from the host.
+- **Resizing.** Drag the bottom-right corner of the plug-in window to resize it, or pick a smaller "UI size" (bottom right) to fit a laptop screen.
+- **Steer it with MIDI notes.** Put notes on the drummer's own track: C0 plays the first song section, C#0 the second, and so on up to B0. The drummer loops that section from the bar the note starts on until the next section note, much like Drummer regions in Logic. With no notes it plays the song as laid out. (Logic and Ableton call MIDI note 24 "C0"; REAPER calls it C1. The note for each section is shown on the timeline.)
+- **Audio Unit for Logic Pro and GarageBand.** The Mac download includes an AU (instrument and FX), with stereo and multi-output versions.
+
 **As MIDI files.** Save one section or the whole song as a `.mid` file and drag it onto a track. This works in every DAW, Pro Tools and Logic included.
 
 **Standalone (Windows and Linux).** Jam with it on its own, or on Linux use its live MIDI port ("Session Drummer Out") to feed another program.
@@ -34,14 +40,15 @@ Grab the zip for your system from the Releases page.
 
 | System | What's in the download |
 | --- | --- |
-| macOS 13+ (Intel and Apple Silicon) | VST3 + CLAP, double-click installer |
+| macOS 13+ (Intel and Apple Silicon) | Audio Unit + VST3 + CLAP, double-click installer |
 | Windows 10/11 (64-bit) | Standalone app + VST3 + CLAP |
 | Linux (x86_64) | Standalone app + VST3 + CLAP |
 
 ### Mac install
 
 1. Unzip, then right-click `install-mac.command` and choose Open. If macOS doesn't offer an Open button, go to System Settings > Privacy & Security and click Open Anyway.
-2. In Ableton Live, open Settings > Plug-Ins, turn on "Use VST3 Plug-In System Folders" and press Rescan.
+2. **Logic Pro / GarageBand:** make a Software Instrument track and pick AU Instruments > Session Drummer > Session Drummer (Stereo, or Multi-Output for separate drums). If it isn't listed, open Logic Pro > Settings > Plug-in Manager and choose Reset & Rescan Selection.
+3. **Ableton Live:** open Settings > Plug-Ins, turn on "Use VST3 Plug-In System Folders" (or "Use Audio Units") and press Rescan.
 
 The plug-in isn't signed with an Apple developer account. The installer removes the quarantine flag and signs it locally so macOS will load it.
 

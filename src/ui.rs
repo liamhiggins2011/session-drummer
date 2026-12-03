@@ -28,8 +28,11 @@ pub struct App {
     style: usize,
     genre: usize,
     pub sections: Vec<Section>,
-    rendered_for: Option<(usize, Vec<Section>)>,
+    rendered_for: Option<(usize, Vec<Section>, u32)>,
     pub events: Arc<Vec<Ev>>,
+    /// What the player loops: the whole song, or one section's hits on their own.
+    play_events: Arc<Vec<Ev>>,
+    play_for: Option<(usize, LoopMode, usize)>,
     sel: usize,
     pub tempo: f32,
     loop_mode: LoopMode,
@@ -42,7 +45,64 @@ pub struct App {
     pub frames: u32,
     pub shot_sent: bool,
     mixer_view: bool,
+    /// Undo / redo of song edits (the section list as it was before each change).
+    undo: Vec<Vec<Section>>,
+    redo: Vec<Vec<Section>>,
+    committed: Vec<Section>,
+    /// Your own presets (shared by the app and the plug-in) and the name box.
+    user_presets: Vec<UserPreset>,
+    preset_name: String,
+    /// Size of the whole UI (1 = normal); smaller fits small laptop screens.
+    pub zoom: f32,
+    applied_zoom: Option<f32>,
 }
+
+/// Choices for the UI size setting.
+const ZOOMS: [f32; 7] = [0.65, 0.75, 0.85, 1.0, 1.1, 1.25, 1.5];
+/// Window size at UI size 100% (logical pixels), and the smallest it can be.
+pub const BASE_SIZE: (f32, f32) = (1320.0, 840.0);
+pub const MIN_SIZE: (f32, f32) = (1180.0, 760.0);
+
+/// A section's performance settings saved under a name.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct UserPreset {
+    pub name: String,
+    /// The drummer it was made with (shown as a hint; it works with any).
+    pub drummer: String,
+    pub perf: Perf,
+}
+
+fn presets_file() -> Option<std::path::PathBuf> {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok()?;
+    Some(std::path::Path::new(&home).join(".config").join("session-drummer").join("presets.json"))
+}
+
+pub fn load_user_presets() -> Vec<UserPreset> {
+    presets_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+fn store_user_presets(list: &[UserPreset]) -> Result<(), String> {
+    let f = presets_file().ok_or("no home folder")?;
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+    std::fs::write(&f, json).map_err(|e| e.to_string())
+}
+
+/// Use a saved preset on a section, keeping how that section starts and ends.
+pub fn apply_user_preset(perf: &mut Perf, pr: &UserPreset) {
+    let (crash_entry, count_in, ending) = (perf.crash_entry, perf.count_in, perf.ending);
+    *perf = pr.perf.clone();
+    perf.crash_entry = crash_entry;
+    perf.count_in = count_in;
+    perf.ending = ending;
+}
+
+const UNDO_DEPTH: usize = 200;
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Saved {
@@ -64,6 +124,8 @@ pub struct Saved {
     pub hat_file: Option<String>,
     #[serde(default)]
     pub mix: Option<[synth::Channel; 6]>,
+    #[serde(default)]
+    pub zoom: Option<f32>,
 }
 
 pub fn default_song(style: &Style) -> Vec<Section> {
@@ -109,6 +171,7 @@ impl App {
             }
         }
         let port = if shot.is_none() && cfg!(unix) && !engine::PLUGIN { PortChoice::Virtual } else { PortChoice::Off };
+        let user_presets = if shot.is_none() { load_user_presets() } else { Vec::new() };
         if !engine::PLUGIN {
             let _ = engine.midi.send(MidiMsg::SetPort(port.clone()));
         }
@@ -119,6 +182,8 @@ impl App {
             sections,
             rendered_for: None,
             events: Arc::new(Vec::new()),
+            play_events: Arc::new(Vec::new()),
+            play_for: None,
             sel: 1,
             tempo: STYLES[style].tempo,
             loop_mode: LoopMode::Section,
@@ -131,15 +196,27 @@ impl App {
             frames: 0,
             shot_sent: false,
             mixer_view: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            committed: Vec::new(),
+            user_presets,
+            preset_name: String::new(),
+            zoom: 1.0,
+            applied_zoom: None,
         };
         // screenshots of the mixer page (`SESSION_DRUMMER_VIEW=mixer --screenshot …`)
         app.mixer_view = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "mixer").unwrap_or(false);
+        // …and at another UI size (`SESSION_DRUMMER_ZOOM=0.75`)
+        if let Some(z) = app.shot.as_ref().and_then(|_| std::env::var("SESSION_DRUMMER_ZOOM").ok()).and_then(|z| z.parse::<f32>().ok()) {
+            app.zoom = z;
+        }
         if engine::PLUGIN {
             // inside a DAW the drummer plays the arrangement along with the
             // timeline, once through, instead of looping one section
             app.loop_mode = LoopMode::Song;
             app.engine.shared.lock().unwrap().loop_on = false;
         }
+        app.committed = app.sections.clone();
         app.sync();
         // the folder the user chose last time, otherwise the kit built into the program
         app.load_samples(samples::find_default());
@@ -165,6 +242,7 @@ impl App {
             hat_mode: sh.hat_mode,
             hat_file: self.hat_file.as_ref().map(|p| p.display().to_string()),
             mix: Some(sh.mix),
+            zoom: Some(self.zoom),
         }
     }
 
@@ -177,6 +255,9 @@ impl App {
             self.genre = GENRES.iter().position(|g| *g == STYLES[i].genre).unwrap_or(0);
         }
         self.sections = s.sections.clone();
+        self.committed = self.sections.clone();
+        self.undo.clear();
+        self.redo.clear();
         self.sel = s.sel.min(self.sections.len() - 1);
         self.tempo = s.tempo;
         self.loop_mode = s.loop_mode;
@@ -192,6 +273,9 @@ impl App {
             if let Some(m) = s.mix {
                 sh.mix = m;
             }
+        }
+        if let Some(z) = s.zoom {
+            self.zoom = z.clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]);
         }
         let file = s.hat_file.as_ref().map(std::path::PathBuf::from);
         self.set_hat(s.hat_mode, file);
@@ -253,11 +337,10 @@ impl App {
                     let what = folder.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "the built-in kit".into());
                     *status.lock().unwrap() = format!("Couldn't use {what}: {e}");
                     // a broken folder: fall back to the kit that always works
-                    if folder.is_some() {
-                        if let Ok(kit) = samples::builtin() {
+                    if folder.is_some()
+                        && let Ok(kit) = samples::builtin() {
                             shared.lock().unwrap().samples = Some(kit);
                         }
-                    }
                 }
             }
         });
@@ -276,18 +359,46 @@ impl App {
 
     /// Re-render notes when anything changed, and push settings to the engine.
     fn sync(&mut self) {
-        let key = (self.style, self.sections.clone());
+        // flams depend on the tempo; re-render per whole bpm, not every drag pixel
+        let bpm = self.tempo.round() as u32;
+        let key = (self.style, self.sections.clone(), bpm);
         if self.rendered_for.as_ref() != Some(&key) {
-            self.events = Arc::new(render_song(self.st(), &self.sections));
+            self.events = Arc::new(render_song_at(self.st(), &self.sections, bpm as f32));
             self.rendered_for = Some(key);
+        }
+        let play_key = (Arc::as_ptr(&self.events) as usize, self.loop_mode, self.sel);
+        if self.play_for.map(|k| k.0) != Some(play_key.0) {
+            // every section on its own, for MIDI cues from the DAW
+            let tracks: Vec<_> = (0..self.sections.len())
+                .map(|i| (section_range(&self.sections, i), Arc::new(section_events(&self.events, &self.sections, i))))
+                .collect();
+            let tracks = Arc::new(tracks);
+            let mut sh = self.engine.shared.lock().unwrap();
+            if let Some(c) = sh.cue.as_mut() {
+                match tracks.get(c.section) {
+                    Some((range, ev)) => {
+                        c.range = *range;
+                        c.events = ev.clone();
+                    }
+                    None => sh.cue = None,
+                }
+            }
+            sh.cue_tracks = tracks;
+        }
+        if self.play_for != Some(play_key) {
+            self.play_events = match self.loop_mode {
+                LoopMode::Song => self.events.clone(),
+                LoopMode::Section => Arc::new(section_events(&self.events, &self.sections, self.sel)),
+            };
+            self.play_for = Some(play_key);
         }
         let range = self.range();
         let mut sh = self.engine.shared.lock().unwrap();
         if let (true, Some(t)) = (sh.follow_host, sh.host_tempo) {
             self.tempo = t;
         }
-        if !Arc::ptr_eq(&sh.events, &self.events) {
-            sh.events = self.events.clone();
+        if !Arc::ptr_eq(&sh.events, &self.play_events) {
+            sh.events = self.play_events.clone();
         }
         sh.tempo = self.tempo;
         sh.big = self.st().big_snare;
@@ -297,6 +408,26 @@ impl App {
                 sh.seek = Some(range.0 as f64);
             }
         }
+    }
+
+    fn undo_edit(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.sections, prev));
+            self.after_history();
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.sections, next));
+            self.after_history();
+        }
+    }
+
+    fn after_history(&mut self) {
+        self.committed = self.sections.clone();
+        self.sel = self.sel.min(self.sections.len() - 1);
+        self.status = format!("Undo: {} step(s) · Redo: {}", self.undo.len(), self.redo.len());
     }
 
     fn set_style(&mut self, i: usize) {
@@ -330,7 +461,14 @@ impl App {
         let range = if whole { (0, song_ticks(&self.sections)) } else { section_range(&self.sections, self.sel) };
         let what = if whole { "Song".to_string() } else { self.sections[self.sel].name.clone() };
         let name = format!("{} - {} - {} bpm.mid", self.st().drummer, what, self.tempo.round());
-        let bytes = midifile::write(&self.events, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range));
+        let clip;
+        let evs: &[Ev] = if whole {
+            &self.events
+        } else {
+            clip = section_events(&self.events, &self.sections, self.sel);
+            &clip
+        };
+        let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range));
         let path = if quick {
             let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
             let dir = std::path::Path::new(&home).join("Music").join("Session Drummer");
@@ -348,8 +486,26 @@ impl App {
     }
 
     pub fn draw(&mut self, ctx: &egui::Context) {
-        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            self.toggle_play();
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| self.draw_in(ui));
+    }
+
+    /// The whole window inside `ui` (the plug-in wraps it in a resizable frame).
+    pub fn draw_in(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
+        self.apply_zoom(ctx);
+        if !ctx.wants_keyboard_input() {
+            // take the key so a focused button doesn't also get "clicked" by it
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+                self.toggle_play();
+            }
+            let redo = ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+            });
+            if redo {
+                self.redo_edit();
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+                self.undo_edit();
+            }
         }
         let (playing, pos, clock, last_hit, audio_ok, level) = {
             let sh = self.engine.shared.lock().unwrap();
@@ -359,7 +515,7 @@ impl App {
         // ---------- transport ----------
         egui::TopBottomPanel::top("transport")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 10)))
-            .show(ctx, |ui| {
+            .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
                     logo(ui.painter(), r);
@@ -395,6 +551,11 @@ impl App {
                     let beat = ((pos - bstart as f64).max(0.0) / beat_len as f64) as u32 + 1;
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(format!("{bar:>3}.{beat}")).monospace().size(16.0).color(ACCENT));
+                    let cue = self.engine.shared.lock().unwrap().cue.as_ref().map(|c| c.section);
+                    if let Some(s) = cue.and_then(|i| self.sections.get(i)) {
+                        ui.label(egui::RichText::new(format!("MIDI → {}", s.name)).strong().color(ACCENT))
+                            .on_hover_text("A note on this track picked this section. It loops until the next section note, or until you stop the DAW.");
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mut sh = self.engine.shared.lock().unwrap();
                         meter(ui, level);
@@ -417,34 +578,64 @@ impl App {
         // ---------- song timeline ----------
         egui::TopBottomPanel::top("timeline")
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8)))
-            .show(ctx, |ui| self.timeline(ui, pos, playing));
+            .show_inside(ui, |ui| self.timeline(ui, pos, playing));
 
         // ---------- bottom: getting it into a DAW ----------
         egui::TopBottomPanel::bottom("daw")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 9)))
-            .show(ctx, |ui| self.daw_bar(ui));
+            .show_inside(ui, |ui| self.daw_bar(ui));
 
         // ---------- library ----------
         egui::SidePanel::left("library")
             .exact_width(290.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
-            .show(ctx, |ui| self.library(ui));
+            .show_inside(ui, |ui| self.library(ui));
 
         // ---------- kit ----------
         egui::SidePanel::right("kit")
             .exact_width(392.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
-            .show(ctx, |ui| self.kit_panel(ui, clock, &last_hit));
+            .show_inside(ui, |ui| self.kit_panel(ui, clock, &last_hit));
 
         // ---------- performance editor ----------
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)))
-            .show(ctx, |ui| self.editor(ui, pos, playing));
+            .show_inside(ui, |ui| self.editor(ui, pos, playing));
 
+        // one undo step per finished gesture, not one per pixel of a drag
+        if self.sections != self.committed && !ctx.input(|i| i.pointer.any_down()) {
+            let before = std::mem::replace(&mut self.committed, self.sections.clone());
+            self.undo.push(before);
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
         self.sync();
         ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    /// Scale the whole UI. Ctrl +/- (egui's own zoom keys) change the setting too.
+    fn apply_zoom(&mut self, ctx: &egui::Context) {
+        if let Some(a) = self.applied_zoom
+            && (ctx.zoom_factor() - a).abs() > 1e-3
+        {
+            self.zoom = ctx.zoom_factor();
+            self.applied_zoom = Some(self.zoom);
+            return;
+        }
+        if self.applied_zoom.is_some_and(|a| (a - self.zoom).abs() < 1e-3) {
+            return;
+        }
+        ctx.set_zoom_factor(self.zoom);
+        self.applied_zoom = Some(self.zoom);
+        if !engine::PLUGIN && self.shot.is_none() {
+            // sizes are in points, which already include the zoom
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(MIN_SIZE.0, MIN_SIZE.1)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(BASE_SIZE.0, BASE_SIZE.1)));
+        }
     }
 
     fn timeline(&mut self, ui: &mut egui::Ui, pos: f64, playing: bool) {
@@ -452,6 +643,13 @@ impl App {
             ui.label(egui::RichText::new("SONG").small().strong().color(DIM));
             ui.label(egui::RichText::new(format!("{} bars", self.sections.iter().map(|s| s.bars).sum::<u32>())).small().color(DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo").small()).on_hover_text("Ctrl+Shift+Z").clicked() {
+                    self.redo_edit();
+                }
+                if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("Undo").small()).on_hover_text("Ctrl+Z").clicked() {
+                    self.undo_edit();
+                }
+                ui.add_space(8.0);
                 if ui.small_button("Remove").clicked() && self.sections.len() > 1 {
                     self.sections.remove(self.sel);
                     self.sel = self.sel.min(self.sections.len() - 1);
@@ -464,7 +662,7 @@ impl App {
                     self.sections.swap(self.sel, self.sel - 1);
                     self.sel -= 1;
                 }
-                if ui.small_button("＋ Add section").clicked() {
+                if ui.small_button("+ Add section").clicked() {
                     let mut s = self.sections[self.sel].clone();
                     s.seed = s.seed.wrapping_mul(31).wrapping_add(7);
                     self.sections.insert(self.sel + 1, s);
@@ -494,17 +692,19 @@ impl App {
             let tc = if selected { Color32::BLACK } else { TEXT };
             p.text(Pos2::new(r.left() + 14.0, r.top() + 10.0), Align2::LEFT_CENTER, &s.name, FontId::proportional(13.0), tc);
             p.text(Pos2::new(r.left() + 14.0, r.top() + 27.0), Align2::LEFT_CENTER, format!("{} bars", s.bars), FontId::proportional(11.0), tc.gamma_multiply(0.8));
-            if resp.clicked() {
-                if let Some(mp) = resp.interact_pointer_pos() {
-                    if r.contains(mp) {
+            if engine::PLUGIN && i < cue_notes() && w > 70.0 {
+                // the MIDI note that cues this section from the DAW
+                p.text(Pos2::new(r.right() - 6.0, r.top() + 10.0), Align2::RIGHT_CENTER, cue_note_name(i), FontId::monospace(10.5), tc.gamma_multiply(0.7));
+            }
+            if resp.clicked()
+                && let Some(mp) = resp.interact_pointer_pos()
+                    && r.contains(mp) {
                         self.sel = i;
                         if !playing {
                             let (a, _) = section_range(&self.sections, i);
                             self.engine.shared.lock().unwrap().seek = Some(a as f64);
                         }
                     }
-                }
-            }
             x += w;
         }
         let px = rect.left() + rect.width() * pos as f32 / total;
@@ -577,6 +777,7 @@ impl App {
         if let Some(pr) = apply {
             apply_preset(&mut self.sections[self.sel].perf, &pr);
         }
+        self.my_presets(ui);
         ui.add_space(10.0);
         if ui.button("Apply this section's settings to every section").clicked() {
             let perf = self.sections[self.sel].perf.clone();
@@ -584,6 +785,72 @@ impl App {
                 s.perf = perf.clone();
             }
         }
+    }
+
+    /// Presets you saved yourself: click to use, right-click to delete.
+    fn my_presets(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new("MY PRESETS").small().strong().color(DIM));
+        ui.add_space(4.0);
+        let mut apply = None;
+        let mut delete = None;
+        if self.user_presets.is_empty() {
+            ui.label(egui::RichText::new("Shape a section you like, name it and save it here.").small().color(DIM));
+        } else {
+            egui::ScrollArea::vertical().id_salt("my_presets").max_height(110.0).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                    for (i, pr) in self.user_presets.iter().enumerate() {
+                        let b = egui::Button::new(egui::RichText::new(&pr.name).size(12.5)).min_size(Vec2::new(0.0, 26.0)).fill(CARD);
+                        let r = ui.add(b).on_hover_text(format!("Made with {}. Right-click to delete.", pr.drummer));
+                        if r.clicked() {
+                            apply = Some(i);
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button(format!("Delete \"{}\"", pr.name)).clicked() {
+                                delete = Some(i);
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        ui.horizontal(|ui| {
+            let te = egui::TextEdit::singleline(&mut self.preset_name).hint_text("Name").desired_width(150.0);
+            let r = ui.add(te);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let name = self.preset_name.trim().to_string();
+            let save = ui.add_enabled(!name.is_empty(), egui::Button::new("Save section")).on_hover_text("Save the selected section's settings as a preset");
+            if (save.clicked() || enter) && !name.is_empty() {
+                let pr = UserPreset { name: name.clone(), drummer: self.st().drummer.to_string(), perf: self.sections[self.sel].perf.clone() };
+                self.edit_presets(format!("Saved preset \"{name}\""), |list| match list.iter().position(|p| p.name == pr.name) {
+                    Some(i) => list[i] = pr,
+                    None => list.push(pr),
+                });
+                self.preset_name.clear();
+            }
+        });
+        if let Some(i) = apply {
+            let pr = self.user_presets[i].clone();
+            apply_user_preset(&mut self.sections[self.sel].perf, &pr);
+        }
+        if let Some(i) = delete {
+            let name = self.user_presets[i].name.clone();
+            self.edit_presets(format!("Deleted preset \"{name}\""), |list| list.retain(|p| p.name != name));
+        }
+    }
+
+    /// Change the preset file. It's re-read first: another window (the app or
+    /// another plug-in) may have saved presets since this one loaded them.
+    fn edit_presets(&mut self, done: String, f: impl FnOnce(&mut Vec<UserPreset>)) {
+        let mut list = load_user_presets();
+        f(&mut list);
+        self.status = match store_user_presets(&list) {
+            Ok(()) => done,
+            Err(e) => format!("Couldn't save presets: {e}"),
+        };
+        self.user_presets = list;
     }
 
     fn editor(&mut self, ui: &mut egui::Ui, pos: f64, playing: bool) {
@@ -687,12 +954,11 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(status).small().color(TEXT)).truncate());
             });
             ui.horizontal(|ui| {
-                if ui.button("Choose sample folder…").on_hover_text("Any folder of drum WAV or FLAC files; drums are recognised from the file names").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                if ui.button("Choose sample folder…").on_hover_text("Any folder of drum WAV or FLAC files; drums are recognised from the file names").clicked()
+                    && let Some(f) = rfd::FileDialog::new().pick_folder() {
                         self.load_samples(Some(f));
                         self.engine.shared.lock().unwrap().kit = 0;
                     }
-                }
                 let builtin = loaded.as_deref() == Some(samples::BUILTIN_NAME);
                 if loaded.is_some() && !builtin && ui.button("Use built-in kit").on_hover_text("The real drum kit that comes with Session Drummer").clicked() {
                     self.load_samples(None);
@@ -910,6 +1176,12 @@ impl App {
                     .on_hover_text("Play/stop, position and tempo come from your DAW. Untick to jam on your own.");
                 ui.checkbox(&mut sh.midi_on, "Send MIDI to host")
                     .on_hover_text("Route this plug-in's MIDI output to any drum instrument");
+                ui.label(egui::RichText::new("ⓘ Section notes").color(DIM)).on_hover_text(
+                    "Steer the drummer from your DAW: put MIDI notes on this track. C0 plays the first section, C#0 the second, \
+                     and so on up to B0 (the note is shown on each section above). The drummer loops that section from the bar \
+                     the note starts on, until the next section note. Stop the DAW and it goes back to the song. \
+                     (Logic and Ableton call MIDI note 24 \"C0\"; REAPER calls it C1.)",
+                );
             } else {
                 ui.label(egui::RichText::new("Live MIDI out").color(DIM));
                 let label = match &self.port {
@@ -935,6 +1207,17 @@ impl App {
                     let _ = self.engine.midi.send(MidiMsg::SetPort(choice));
                 }
 }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let pct = |z: f32| format!("{:.0}%", z * 100.0);
+                egui::ComboBox::from_id_salt("zoom").width(64.0).selected_text(pct(self.zoom)).show_ui(ui, |ui| {
+                    for z in ZOOMS {
+                        ui.selectable_value(&mut self.zoom, z, pct(z));
+                    }
+                })
+                .response
+                .on_hover_text("Make everything smaller to fit a laptop screen, or bigger. Ctrl + and Ctrl - work too.");
+                ui.label(egui::RichText::new("UI size").color(DIM));
+            });
         });
         let midi = if engine::PLUGIN {
             "MIDI out: to the host (channel 10)".to_string()
@@ -983,12 +1266,11 @@ fn avatar(p: &egui::Painter, c: Pos2, r: f32, s: &Style) {
 
 fn xy_pad(ui: &mut egui::Ui, size: f32, x: &mut f32, y: &mut f32) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
-    if let Some(mp) = resp.interact_pointer_pos() {
-        if resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on() {
+    if let Some(mp) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on()) {
             *x = ((mp.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
             *y = (1.0 - (mp.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
         }
-    }
     let p = ui.painter_at(rect);
     // warm gradient: brighter toward loud + complex
     let n = 12;
@@ -1142,6 +1424,8 @@ fn draw_kit(p: &egui::Painter, rect: Rect, perf: &Perf, clock: f64, last: &[f64;
         D { c: at(0.12, 0.48), r: 26.0, group: 1, cymbal: true, pieces: vec![Piece::HatClosed, Piece::HatOpen, Piece::HatHalf, Piece::HatPedal], on: perf.hihat.on, label: "Hi-hat" },
         D { c: at(0.2, 0.17), r: 33.0, group: 2, cymbal: true, pieces: vec![Piece::Crash], on: perf.cymbals.on, label: "Crash" },
         D { c: at(0.86, 0.27), r: 38.0, group: 2, cymbal: true, pieces: vec![Piece::Ride, Piece::RideBell], on: perf.cymbals.on, label: "Ride" },
+        D { c: at(0.48, 0.1), r: 14.0, group: 2, cymbal: true, pieces: vec![Piece::Splash], on: perf.cymbals.on, label: "" },
+        D { c: at(0.67, 0.12), r: 22.0, group: 2, cymbal: true, pieces: vec![Piece::China], on: perf.cymbals.on, label: "" },
         D { c: at(0.91, 0.82), r: 17.0, group: 4, cymbal: false, pieces: perc_piece, on: perf.perc.on, label: "Perc" },
     ];
     let mut hit = None;
@@ -1149,8 +1433,13 @@ fn draw_kit(p: &egui::Painter, rect: Rect, perf: &Perf, clock: f64, last: &[f64;
         let g = glow(&d.pieces);
         let dim = if d.on { 1.0 } else { 0.3 };
         if d.cymbal {
-            let col = brass.gamma_multiply(dim);
+            // a china is darker, with an upturned edge
+            let china = d.pieces[0] == Piece::China;
+            let col = if china { Color32::from_rgb(160, 110, 50) } else { brass }.gamma_multiply(dim);
             p.circle_filled(d.c, d.r, col);
+            if china {
+                p.circle_stroke(d.c, d.r - 2.0, Stroke::new(3.0_f32, Color32::from_rgb(110, 75, 30).gamma_multiply(dim)));
+            }
             for k in 1..4 {
                 p.circle_stroke(d.c, d.r * k as f32 / 4.0, Stroke::new(1.0_f32, Color32::from_black_alpha(50)));
             }
@@ -1172,11 +1461,10 @@ fn draw_kit(p: &egui::Painter, rect: Rect, perf: &Perf, clock: f64, last: &[f64;
         if !d.label.is_empty() {
             p.text(d.c + Vec2::new(0.0, d.r + 9.0), Align2::CENTER_CENTER, d.label, FontId::proportional(11.0), if d.on { TEXT } else { DIM });
         }
-        if let Some(mp) = click {
-            if mp.distance(d.c) <= d.r {
+        if let Some(mp) = click
+            && mp.distance(d.c) <= d.r {
                 hit = Some(d.group);
             }
-        }
     }
     hit
 }
@@ -1184,7 +1472,7 @@ fn draw_kit(p: &egui::Painter, rect: Rect, perf: &Perf, clock: f64, last: &[f64;
 fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, playhead: Option<f64>) {
     let n = meter.steps();
     let rows: [(&str, &[Piece]); 6] = [
-        ("Cymbals", &[Piece::Crash, Piece::Ride, Piece::RideBell]),
+        ("Cymbals", &[Piece::Crash, Piece::China, Piece::Splash, Piece::Ride, Piece::RideBell]),
         ("Hi-hat", &[Piece::HatClosed, Piece::HatOpen, Piece::HatHalf, Piece::HatPedal]),
         ("Toms", &[Piece::TomHigh, Piece::TomMid, Piece::TomFloor]),
         ("Snare", &[Piece::Snare, Piece::SideStick, Piece::Clap]),
@@ -1231,6 +1519,18 @@ fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, 
     }
 }
 
+/// How many sections can be cued by a MIDI note.
+fn cue_notes() -> usize {
+    (crate::player::CUE_HIGH - crate::player::CUE_LOW + 1) as usize
+}
+
+/// "C0", "C#0"… for section `i`'s cue note.
+fn cue_note_name(i: usize) -> String {
+    const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    let note = crate::player::CUE_LOW as usize + i;
+    format!("{}{}", N[note % 12], note / 12 - 2)
+}
+
 pub fn style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
@@ -1247,3 +1547,35 @@ pub fn style(ctx: &egui::Context) {
     ctx.set_visuals(v);
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cue_note_names() {
+        assert_eq!(cue_note_name(0), "C0");
+        assert_eq!(cue_note_name(1), "C#0");
+        assert_eq!(cue_note_name(11), "B0");
+        assert_eq!(cue_notes(), 12);
+    }
+
+    /// A preset changes how a section plays, not how it starts or ends.
+    #[test]
+    fn user_preset_keeps_section_edges() {
+        let st = &STYLES[0];
+        let mut src = Perf::for_style(st);
+        src.complexity = 0.9;
+        src.count_in = true;
+        src.ending = Ending::Stop;
+        src.crash_entry = false;
+        let pr = UserPreset { name: "x".into(), drummer: st.drummer.into(), perf: src };
+        let mut perf = Perf::for_style(st);
+        perf.complexity = 0.1;
+        apply_user_preset(&mut perf, &pr);
+        assert_eq!(perf.complexity, 0.9);
+        assert!(!perf.count_in);
+        assert_eq!(perf.ending, Ending::Fill);
+        assert!(perf.crash_entry);
+    }
+}

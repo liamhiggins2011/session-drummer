@@ -28,17 +28,30 @@ mod engine;
 
 use groove::PPQ;
 use nih_plug::prelude::*;
-use nih_plug_egui::{create_egui_editor, EguiState};
-use player::{Out, Player, Shared};
+use nih_plug_egui::{create_egui_editor, resizable_window::ResizableWindow, EguiState};
+use player::{Cue, Out, Player, Shared, CUE_HIGH, CUE_LOW};
 use std::sync::{Arc, Mutex};
 
-const WIDTH: u32 = 1320;
-const HEIGHT: u32 = 840;
 const CH10: u8 = 9;
 
+const STEREO: NonZeroU32 = NonZeroU32::new(2).unwrap();
+/// One stereo output per kit group (groove::GROUPS), dry, beside the full mix.
+const STEMS: &[NonZeroU32] = &[STEREO; 6];
+const STEM_NAMES: PortNames = PortNames {
+    layout: Some("Multi-out (mix + 6 stems)"),
+    main_input: None,
+    main_output: Some("Mix"),
+    aux_inputs: &[],
+    aux_outputs: &["Kick", "Snare", "Toms", "Hi-hat", "Cymbals", "Percussion"],
+};
+
 const INSTRUMENT_LAYOUTS: &[AudioIOLayout] = &[
-    AudioIOLayout { main_input_channels: None, main_output_channels: NonZeroU32::new(2), ..AudioIOLayout::const_default() },
-    AudioIOLayout { main_input_channels: NonZeroU32::new(2), main_output_channels: NonZeroU32::new(2), ..AudioIOLayout::const_default() },
+    // the first layout is what hosts get by default: the mix on outputs 1-2,
+    // each drum group on its own stereo pair after it
+    // (every layout has them: hosts such as REAPER switch to whichever
+    // layout they like, and a stems-less one would leave those outputs silent)
+    AudioIOLayout { main_input_channels: None, main_output_channels: NonZeroU32::new(2), aux_output_ports: STEMS, names: STEM_NAMES, ..AudioIOLayout::const_default() },
+    AudioIOLayout { main_input_channels: NonZeroU32::new(2), main_output_channels: NonZeroU32::new(2), aux_output_ports: STEMS, names: STEM_NAMES, ..AudioIOLayout::const_default() },
 ];
 const FX_LAYOUTS: &[AudioIOLayout] = &[
     AudioIOLayout { main_input_channels: NonZeroU32::new(2), main_output_channels: NonZeroU32::new(2), ..AudioIOLayout::const_default() },
@@ -52,6 +65,61 @@ struct DrummerParams {
     /// The whole song (drummer, sections, kit…) as JSON, saved inside the DAW project.
     #[persist = "song"]
     song: Mutex<String>,
+    /// Levels the host can automate, on top of the mixer in the window.
+    #[id = "out"]
+    output: FloatParam,
+    #[id = "kick"]
+    kick: FloatParam,
+    #[id = "snare"]
+    snare: FloatParam,
+    #[id = "toms"]
+    toms: FloatParam,
+    #[id = "hats"]
+    hats: FloatParam,
+    #[id = "cymbals"]
+    cymbals: FloatParam,
+    #[id = "perc"]
+    perc: FloatParam,
+}
+
+fn gain_param(name: &str) -> FloatParam {
+    FloatParam::new(
+        name,
+        1.0,
+        FloatRange::Skewed { min: util::db_to_gain(-60.0), max: util::db_to_gain(6.0), factor: FloatRange::gain_skew_factor(-60.0, 6.0) },
+    )
+    .with_smoother(SmoothingStyle::Logarithmic(30.0))
+    .with_unit(" dB")
+    .with_value_to_string(formatters::v2s_f32_gain_to_db(1))
+    .with_string_to_value(formatters::s2v_f32_gain_to_db())
+}
+
+impl DrummerParams {
+    fn new() -> DrummerParams {
+        DrummerParams {
+            editor_state: EguiState::from_size(ui::BASE_SIZE.0 as u32, ui::BASE_SIZE.1 as u32),
+            song: Mutex::new(String::new()),
+            output: gain_param("Output"),
+            kick: gain_param("Kick"),
+            snare: gain_param("Snare"),
+            toms: gain_param("Toms"),
+            hats: gain_param("Hi-hat"),
+            cymbals: gain_param("Cymbals"),
+            perc: gain_param("Percussion"),
+        }
+    }
+
+    /// The group levels in mixer order (groove::GROUPS).
+    fn levels(&self) -> [&FloatParam; 6] {
+        [&self.kick, &self.snare, &self.toms, &self.hats, &self.cymbals, &self.perc]
+    }
+}
+
+/// Length of one host bar in ticks (4/4 when the host doesn't say).
+fn bar_ticks(t: &Transport) -> f64 {
+    let num = t.time_sig_numerator.unwrap_or(4).max(1) as f64;
+    let den = t.time_sig_denominator.unwrap_or(4).max(1) as f64;
+    num * 4.0 / den * PPQ as f64
 }
 
 /// `FX = false`: instrument. `FX = true`: the same drummer as an audio effect, for hosts
@@ -75,10 +143,7 @@ struct SessionDrummer<const FX: bool> {
 impl<const FX: bool> Default for SessionDrummer<FX> {
     fn default() -> Self {
         Self {
-            params: Arc::new(DrummerParams {
-                editor_state: EguiState::from_size(WIDTH, HEIGHT),
-                song: Mutex::new(String::new()),
-            }),
+            params: Arc::new(DrummerParams::new()),
             shared: Arc::new(Mutex::new(Shared::new())),
             app: Arc::new(Mutex::new(None)),
             restored: String::new(),
@@ -108,6 +173,23 @@ impl<const FX: bool> SessionDrummer<FX> {
             sh.tempo = tp;
         }
         if t.playing {
+            if let (Some(beats), Some(cue)) = (t.pos_beats(), sh.cue.as_mut()) {
+                // a cued section loops, counted from the bar where its note began
+                let ticks = beats * PPQ as f64;
+                let bar = bar_ticks(t);
+                let origin = *cue.origin.get_or_insert((ticks / bar).floor() * bar);
+                let (a, b) = cue.range;
+                let len = b.saturating_sub(a).max(1) as f64;
+                let target = a as f64 + (ticks - origin).rem_euclid(len);
+                if !sh.playing || (target - sh.pos).abs() > 4.0 {
+                    sh.seek = None;
+                    sh.pos = target;
+                    self.player.resync(sh);
+                }
+                sh.playing = true;
+                self.host_was_playing = true;
+                return;
+            }
             match t.pos_beats() {
                 Some(beats) => {
                     let (a, b) = sh.range;
@@ -134,8 +216,32 @@ impl<const FX: bool> SessionDrummer<FX> {
             }
         } else if self.host_was_playing {
             sh.playing = false;
+            // the next play starts from the song again, until a note says otherwise
+            sh.cue = None;
         }
         self.host_was_playing = t.playing;
+    }
+
+    /// A note-on from the host: C0…B0 cue a section (held notes are latched).
+    fn cue_note(&self, sh: &mut Shared, t: &Transport, timing: u32, note: u8) {
+        if !(CUE_LOW..=CUE_HIGH).contains(&note) {
+            return;
+        }
+        let section = (note - CUE_LOW) as usize;
+        let Some((range, events)) = sh.cue_tracks.get(section).cloned() else {
+            return;
+        };
+        // where the note sits on the host timeline, snapped to the nearest bar
+        // line (a note played a little late still starts the section's bar 1)
+        let origin = match (t.playing, t.pos_beats(), t.tempo) {
+            (true, Some(beats), Some(bpm)) => {
+                let ticks = (beats + timing as f64 / self.sr as f64 * bpm / 60.0) * PPQ as f64;
+                let bar = bar_ticks(t);
+                Some((ticks / bar).round() * bar)
+            }
+            _ => None,
+        };
+        sh.cue = Some(Cue { section, events, range, origin });
     }
 
     /// Turn the player's hits into timed note on/off pairs for the host.
@@ -183,7 +289,8 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
 
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = if FX { FX_LAYOUTS } else { INSTRUMENT_LAYOUTS };
 
-    const MIDI_INPUT: MidiConfig = MidiConfig::None;
+    // notes C0–B0 on the instrument's track pick a section (see player::CUE_LOW)
+    const MIDI_INPUT: MidiConfig = if FX { MidiConfig::None } else { MidiConfig::Basic };
     const MIDI_OUTPUT: MidiConfig = if FX { MidiConfig::None } else { MidiConfig::Basic };
 
     type SysExMessage = ();
@@ -198,13 +305,23 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
         let params = self.params.clone();
         create_egui_editor(
             self.params.editor_state.clone(),
-            (),
+            None::<f32>,
             |ctx, _| ui::style(ctx),
-            move |ctx, _setter, _| {
+            move |ctx, _setter, shown_zoom| {
                 let mut guard = app.lock().unwrap();
                 match guard.as_mut() {
                     Some(app) => {
-                        app.draw(ctx);
+                        // drag the bottom-right corner to resize the window
+                        ResizableWindow::new("session-drummer")
+                            .min_size(egui::Vec2::new(ui::MIN_SIZE.0, ui::MIN_SIZE.1))
+                            .show(ctx, &params.editor_state, |ui| app.draw_in(ui));
+                        // a new UI size: make the window fit it (not on opening,
+                        // so a size the user dragged to is kept)
+                        if shown_zoom.is_some_and(|z| (z - app.zoom).abs() > 1e-3) {
+                            let (w, h) = ui::BASE_SIZE;
+                            params.editor_state.set_requested_size(((w * app.zoom).round() as u32, (h * app.zoom).round() as u32));
+                        }
+                        *shown_zoom = Some(app.zoom);
                         if let Ok(json) = serde_json::to_string(&app.save()) {
                             let mut song = params.song.lock().unwrap();
                             if *song != json {
@@ -248,16 +365,32 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
         self.player.resync(&sh);
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
         let frames = buffer.samples();
         if self.scratch.len() < frames * 2 {
             self.scratch.resize(frames * 2, 0.0);
+        }
+        // the last section note in this block wins
+        let mut cue = None;
+        while let Some(ev) = context.next_event() {
+            if let NoteEvent::NoteOn { timing, note, .. } = ev
+                && (CUE_LOW..=CUE_HIGH).contains(&note)
+            {
+                cue = Some((timing, note));
+            }
         }
         let transport = context.transport().clone();
         let midi_on = {
             let shared = self.shared.clone();
             let mut sh = shared.lock().unwrap();
+            if let Some((timing, note)) = cue {
+                self.cue_note(&mut sh, &transport, timing, note);
+            }
             self.follow_host(&mut sh, &transport);
+            for (t, p) in sh.trim.iter_mut().zip(self.params.levels()) {
+                *t = p.smoothed.next_step(frames as u32);
+            }
+            self.player.want_stems = !FX && aux.outputs.len() >= 6;
             self.hits.clear();
             let hits = &mut self.hits;
             self.player.process(&mut sh, self.sr, &mut self.scratch[..frames * 2], 2, &mut |f, o| hits.push((f as u32, o)));
@@ -275,14 +408,31 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
                 context.send_event(NoteEvent::NoteOff { timing, voice_id: None, channel: CH10, note, velocity: 0.0 });
             }
         }
+        let mut gain = [0f32; 8192];
+        let gain = &mut gain[..frames.min(8192)];
+        for g in gain.iter_mut() {
+            *g = self.params.output.smoothed.next();
+        }
+        let gain_at = |i: usize| gain[i.min(gain.len() - 1)];
         let out = buffer.as_slice();
         let ch_mono = out.len() == 1;
         for (c, ch) in out.iter_mut().enumerate() {
             let side = c.min(1);
             for (i, s) in ch.iter_mut().enumerate() {
                 let d = if ch_mono { 0.5 * (self.scratch[i * 2] + self.scratch[i * 2 + 1]) } else { self.scratch[i * 2 + side] };
+                let d = d * gain_at(i);
                 // the effect version keeps the track's own audio and adds the drums on top
                 *s = if FX { *s + d } else { d };
+            }
+        }
+        if self.player.want_stems {
+            for (k, buf) in aux.outputs.iter_mut().take(6).enumerate() {
+                for (c, ch) in buf.as_slice().iter_mut().enumerate() {
+                    let side = c.min(1);
+                    for (i, s) in ch.iter_mut().enumerate() {
+                        *s = self.player.stems.get(i * 12 + k * 2 + side).copied().unwrap_or(0.0) * gain_at(i);
+                    }
+                }
             }
         }
         ProcessStatus::KeepAlive

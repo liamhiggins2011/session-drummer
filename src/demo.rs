@@ -36,11 +36,10 @@ pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
     let kit = Arc::new(crate::samples::load_builtin()?);
     let sr = 44100.0f32;
     for st in STYLES {
-        if let Some(o) = only {
-            if !o.split(',').any(|n| n.eq_ignore_ascii_case(st.drummer)) {
+        if let Some(o) = only
+            && !o.split(',').any(|n| n.eq_ignore_ascii_case(st.drummer)) {
                 continue;
             }
-        }
         // verse, chorus, verse, then a one-bar band stop so the kit rings out
         let mut sections: Vec<Section> = song_for(st).into_iter().skip(1).take(3).collect();
         let mut end = sections[1].clone();

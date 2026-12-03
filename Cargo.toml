@@ -1,6 +1,6 @@
 [package]
 name = "session-drummer"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [workspace]
@@ -15,9 +15,14 @@ midir = "0.11.2"
 png = "0.17"
 rfd = "0.17"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"
+
+# nih_plug_egui with two small fixes for UI zoom (see vendor/nih_plug_egui/PATCHED.md)
+[patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug_egui = { path = "vendor/nih_plug_egui" }
 
 [profile.dev]
 opt-level = 1

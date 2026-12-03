@@ -117,6 +117,8 @@ impl Voice {
             Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::HatPedal => -0.3,
             Piece::Ride | Piece::RideBell => 0.35,
             Piece::Crash => -0.2,
+            Piece::Splash => -0.05,
+            Piece::China => 0.5,
             Piece::TomHigh => -0.15,
             Piece::TomMid => 0.1,
             Piece::TomFloor => 0.3,
@@ -132,7 +134,7 @@ impl Voice {
             Piece::Snare | Piece::SideStick | Piece::Clap => 1.0,
             Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 0.9,
             Piece::HatClosed | Piece::HatPedal | Piece::HatOpen | Piece::HatHalf => 0.3,
-            Piece::Ride | Piece::RideBell | Piece::Crash => 0.45,
+            Piece::Ride | Piece::RideBell | Piece::Crash | Piece::China | Piece::Splash => 0.45,
             _ => 0.6,
         };
         Voice {
@@ -267,6 +269,21 @@ impl Voice {
                 self.lp1 += a(3500.0 / e.hat_bright) * (m - self.lp1);
                 let h = m - self.lp1;
                 h * (-t * 1.5 / e.cym_decay).exp() * (0.55 + 0.45 * (-t * 12.0).exp()) * 0.95
+            }
+            Piece::Splash => {
+                // small and bright: a quick "tsh" that's gone in a second
+                let m = self.metal(sr, 4.4) * 0.5 + noise * 0.6;
+                self.lp1 += a(5200.0 / e.hat_bright) * (m - self.lp1);
+                let h = m - self.lp1;
+                h * (-t * 5.0 / e.cym_decay).exp() * (0.5 + 0.5 * (-t * 25.0).exp()) * 0.85
+            }
+            Piece::China => {
+                // upturned edge: lower, darker partials, saturated into a trashy roar
+                let m = self.metal(sr, 2.3) * 0.7 + noise * 0.55;
+                self.lp1 += a(1800.0 / e.hat_bright) * (m - self.lp1);
+                let h = m - self.lp1;
+                let trash = (h * 3.5).tanh() * 0.45 + h * 0.35;
+                trash * (-t * 2.6 / e.cym_decay).exp() * (0.5 + 0.5 * (-t * 9.0).exp())
             }
             Piece::TomHigh | Piece::TomMid | Piece::TomFloor => {
                 let base = match self.piece {
@@ -403,6 +420,13 @@ pub struct Kit {
     tone_l: [f32; 2],
     tone_r: [f32; 2],
     bus: Bus,
+    /// Snare wires rattling in sympathy with the kick and toms.
+    buzz: f32,
+    buzz_f: [f32; 2],
+    /// Per-group level from the DAW (automatable trims) and the dry signal of
+    /// each group for separate outputs.
+    pub trim: [f32; 6],
+    pub stems: [(f32, f32); 6],
 }
 
 /// RBJ biquad, stereo.
@@ -498,7 +522,7 @@ impl Bus {
 
 impl Kit {
     pub fn new() -> Kit {
-        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, hat_mode: 0, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default() }
+        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, hat_mode: 0, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default(), buzz: 0.0, buzz_f: [0.0; 2], trim: [1.0; 6], stems: [(0.0, 0.0); 6] }
     }
     pub fn trigger(&mut self, piece: Piece, vel: u8, kit: usize, era: usize) {
         if matches!(piece, Piece::HatClosed | Piece::HatPedal) {
@@ -518,22 +542,35 @@ impl Kit {
         if self.voices.len() >= 64 {
             self.voices.remove(0);
         }
+        // the snare wires answer the kick and toms (how much depends on the kit)
+        let wires = match piece {
+            Piece::Kick => 0.55,
+            Piece::TomHigh | Piece::TomMid => 1.0,
+            Piece::TomFloor => 0.8,
+            _ => 0.0,
+        };
+        if wires > 0.0 {
+            let amount = match kit {
+                0 => self.samples.as_ref().map_or(1.0, |s| s.buzz),
+                1 => 1.0,
+                _ => 0.0,
+            };
+            self.buzz = self.buzz.max(wires * amount * (vel as f32 / 127.0).powf(1.5));
+        }
         let rnd = self.noise();
         let e = ERAS[era.min(ERAS.len() - 1)];
-        if piece == Piece::HatClosed && (self.hat_mode == HAT_BUILTIN || self.hat_mode == HAT_CUSTOM) {
-            if let Some(layers) = self.hat_layers.clone() {
-                if let Some(sv) = crate::samples::layer_voice(&layers, piece, vel, rnd, &mut self.last, 1.0, e.width) {
+        if piece == Piece::HatClosed && (self.hat_mode == HAT_BUILTIN || self.hat_mode == HAT_CUSTOM)
+            && let Some(layers) = self.hat_layers.clone()
+                && let Some(sv) = crate::samples::layer_voice(&layers, piece, vel, rnd, &mut self.last, 1.0, e.width) {
                     if self.svoices.len() >= 64 {
                         self.svoices.remove(0);
                     }
                     self.svoices.push(sv);
                     return;
                 }
-            }
-        }
         let synth_hat = piece == Piece::HatClosed && self.hat_mode == HAT_SYNTH;
-        if kit == 0 && !synth_hat {
-            if let Some(sk) = self.samples.clone() {
+        if kit == 0 && !synth_hat
+            && let Some(sk) = self.samples.clone() {
                 // gently retune the real drums toward the chosen era
                 let pitch = match piece {
                     Piece::Kick => e.kick_f1 / 52.0,
@@ -543,10 +580,11 @@ impl Kit {
                 }
                 .clamp(0.88, 1.1);
                 if let Some(sv) = crate::samples::voice(&sk, piece, vel, rnd, &mut self.last, pitch, e.width, self.big) {
-                    if matches!(piece, Piece::Crash | Piece::Ride | Piece::RideBell) {
+                    if matches!(piece, Piece::Crash | Piece::China | Piece::Splash | Piece::Ride | Piece::RideBell) {
                         // re-striking a ringing cymbal: one wash, not a growing pile of copies
-                        let rate = if piece == Piece::Crash { 3.0 } else { 5.0 };
-                        for v in self.svoices.iter_mut().filter(|v| v.kind == sv.kind || (piece != Piece::Crash && v.kind / 2 == sv.kind / 2)) {
+                        let crashy = matches!(piece, Piece::Crash | Piece::China | Piece::Splash);
+                        let rate = if crashy { 3.0 } else { 5.0 };
+                        for v in self.svoices.iter_mut().filter(|v| v.kind == sv.kind || (!crashy && v.kind / 2 == sv.kind / 2)) {
                             v.choke_with(rate);
                         }
                     }
@@ -560,7 +598,6 @@ impl Kit {
                     return;
                 }
             }
-        }
         if kit == 0 && piece == Piece::HatClosed && !synth_hat {
             // recorded kit without closed hats of its own: use the built-in recordings
             let layers = crate::samples::builtin_closed_hat();
@@ -590,30 +627,26 @@ impl Kit {
         let e = ERAS[era.min(ERAS.len() - 1)];
         let n = self.noise();
         self.bus.prepare(sr);
-        let mut eq = [(0.0f32, 0.0f32); 2];
         let mut l = 0.0;
         let mut r = 0.0;
         let mut send = 0.0;
         // per-channel gains (left, right, room send) from the mixer
         let any_solo = self.mix.iter().any(|c| c.solo);
         let mut gains = [(1.0f32, 1.0f32, 1.0f32); 6];
-        for (g, c) in gains.iter_mut().zip(self.mix.iter()) {
+        for ((g, c), t) in gains.iter_mut().zip(self.mix.iter()).zip(self.trim) {
             let on = !c.mute && (!any_solo || c.solo);
-            let v = if on { c.vol * c.vol } else { 0.0 }; // slider feels even in loudness
+            let v = if on { c.vol * c.vol * t } else { 0.0 }; // slider feels even in loudness
             let p = c.pan.clamp(-1.0, 1.0);
             *g = (v * (1.0 - p).min(1.0), v * (1.0 + p).min(1.0), v);
         }
+        // every voice into its group's channel
+        let mut grp = [(0.0f32, 0.0f32); 6];
         for v in self.voices.iter_mut() {
             let (a, b, s) = v.next(sr, n);
             let gi = v.piece.group();
             let g = gains[gi];
-            if gi < 2 {
-                eq[gi].0 += a * g.0;
-                eq[gi].1 += b * g.1;
-            } else {
-                l += a * g.0;
-                r += b * g.1;
-            }
+            grp[gi].0 += a * g.0;
+            grp[gi].1 += b * g.1;
             send += s * g.2;
         }
         self.voices.retain(|v| !v.done());
@@ -621,20 +654,28 @@ impl Kit {
             let (a, b, s) = v.next(sr);
             let gi = v.group as usize;
             let g = gains[gi];
-            if gi < 2 {
-                eq[gi].0 += a * g.0;
-                eq[gi].1 += b * g.1;
-            } else {
-                l += a * g.0;
-                r += b * g.1;
-            }
+            grp[gi].0 += a * g.0;
+            grp[gi].1 += b * g.1;
             send += s * g.2;
         }
         self.svoices.retain(|v| !v.done());
-        // kick and snare through their own EQ, once per sample
-        for (gi, (a, b)) in eq.into_iter().enumerate() {
-            l += self.bus.group(gi, 0, a);
-            r += self.bus.group(gi, 1, b);
+        if self.buzz > 1e-4 {
+            // band of noise around 3-7 kHz, gone in ~70 ms
+            self.buzz_f[0] += 0.55 * (n - self.buzz_f[0]);
+            self.buzz_f[1] += 0.2 * (self.buzz_f[0] - self.buzz_f[1]);
+            let w = (self.buzz_f[0] - self.buzz_f[1]) * self.buzz * 0.022;
+            self.buzz *= (-1.0 / (0.07 * sr)).exp();
+            let g = gains[1];
+            grp[1].0 += w * g.0;
+            grp[1].1 += w * g.1;
+        }
+        // kick and snare through their own EQ, once per sample; the result per
+        // group is also kept dry (before the room) for separate outputs
+        for (gi, (a, b)) in grp.into_iter().enumerate() {
+            let (a, b) = if gi < 2 { (self.bus.group(gi, 0, a), self.bus.group(gi, 1, b)) } else { (a, b) };
+            self.stems[gi] = (a, b);
+            l += a;
+            r += b;
         }
         // room / gated reverb
         let room = self.room.get_or_insert_with(|| Room::new(sr));
