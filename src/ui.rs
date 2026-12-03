@@ -55,6 +55,15 @@ pub struct App {
     /// Size of the whole UI (1 = normal); smaller fits small laptop screens.
     pub zoom: f32,
     applied_zoom: Option<f32>,
+    /// Pattern view: which bar of the selected section is shown, and whether it
+    /// follows the playhead.
+    pat_bar: u32,
+    pat_follow: bool,
+    pat_sel: usize,
+    /// Drum map editor window, your saved maps, and the name box.
+    map_open: bool,
+    drum_maps: Vec<DrumMapPreset>,
+    map_name: String,
 }
 
 /// Choices for the UI size setting.
@@ -75,6 +84,40 @@ pub struct UserPreset {
 fn presets_file() -> Option<std::path::PathBuf> {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok()?;
     Some(std::path::Path::new(&home).join(".config").join("session-drummer").join("presets.json"))
+}
+
+/// A named drum map you saved (the note for each drum, in `Piece` order).
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DrumMapPreset {
+    pub name: String,
+    pub notes: Vec<u8>,
+}
+
+fn drum_maps_file() -> Option<std::path::PathBuf> {
+    presets_file().map(|f| f.with_file_name("drum-maps.json"))
+}
+
+pub fn load_drum_maps() -> Vec<DrumMapPreset> {
+    drum_maps_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+fn store_drum_maps(list: &[DrumMapPreset]) -> Result<(), String> {
+    let f = drum_maps_file().ok_or("no home folder")?;
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&f, serde_json::to_string_pretty(list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+fn map_from(notes: &[u8]) -> DrumMap {
+    let mut m = gm_map();
+    for (d, n) in m.iter_mut().zip(notes) {
+        *d = (*n).min(127);
+    }
+    m
 }
 
 pub fn load_user_presets() -> Vec<UserPreset> {
@@ -126,6 +169,9 @@ pub struct Saved {
     pub mix: Option<[synth::Channel; 6]>,
     #[serde(default)]
     pub zoom: Option<f32>,
+    /// MIDI note per drum (Piece order); absent = General MIDI.
+    #[serde(default)]
+    pub drum_map: Option<Vec<u8>>,
 }
 
 pub fn default_song(style: &Style) -> Vec<Section> {
@@ -136,7 +182,7 @@ pub fn default_song(style: &Style) -> Vec<Section> {
         perf.fills = fills;
         perf.cymbals.var = cym.max(perf.cymbals.var);
         f(&mut perf);
-        Section { name: name.into(), bars, perf, seed, meter: Meter::Four }
+        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new() }
     };
     vec![
         mk("Intro", 4, 0.3, 0.4, 0.3, 0, 11, &|_| {}),
@@ -203,9 +249,16 @@ impl App {
             preset_name: String::new(),
             zoom: 1.0,
             applied_zoom: None,
+            pat_bar: 0,
+            pat_follow: true,
+            pat_sel: 0,
+            map_open: false,
+            drum_maps: load_drum_maps(),
+            map_name: String::new(),
         };
         // screenshots of the mixer page (`SESSION_DRUMMER_VIEW=mixer --screenshot …`)
         app.mixer_view = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "mixer").unwrap_or(false);
+        app.map_open = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "drummap").unwrap_or(false);
         // …and at another UI size (`SESSION_DRUMMER_ZOOM=0.75`)
         if let Some(z) = app.shot.as_ref().and_then(|_| std::env::var("SESSION_DRUMMER_ZOOM").ok()).and_then(|z| z.parse::<f32>().ok()) {
             app.zoom = z;
@@ -243,6 +296,7 @@ impl App {
             hat_file: self.hat_file.as_ref().map(|p| p.display().to_string()),
             mix: Some(sh.mix),
             zoom: Some(self.zoom),
+            drum_map: (sh.drum_map != gm_map()).then(|| sh.drum_map.to_vec()),
         }
     }
 
@@ -272,6 +326,12 @@ impl App {
             sh.follow_host = s.follow_host;
             if let Some(m) = s.mix {
                 sh.mix = m;
+            }
+            sh.drum_map = gm_map();
+            if let Some(m) = &s.drum_map {
+                for (d, n) in sh.drum_map.iter_mut().zip(m) {
+                    *d = (*n).min(127);
+                }
             }
         }
         if let Some(z) = s.zoom {
@@ -468,7 +528,8 @@ impl App {
             clip = section_events(&self.events, &self.sections, self.sel);
             &clip
         };
-        let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range));
+        let map = self.engine.shared.lock().unwrap().drum_map;
+        let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range), &map);
         let path = if quick {
             let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
             let dir = std::path::Path::new(&home).join("Music").join("Session Drummer");
@@ -493,6 +554,7 @@ impl App {
     pub fn draw_in(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         self.apply_zoom(ctx);
+        self.drum_map_window(ctx);
         if !ctx.wants_keyboard_input() {
             // take the key so a focused button doesn't also get "clicked" by it
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
@@ -927,15 +989,59 @@ impl App {
             });
         });
         ui.add_space(12.0);
-        // pattern view of the bar under the playhead
+        // pattern view: the bar under the playhead (Follow), or any bar you step to
         let (a, b) = section_range(&self.sections, sel);
         let meter = self.sections[sel].meter;
         let bl = meter.bar_ticks();
-        let bar_start = if playing && pos >= a as f64 && pos < b as f64 { a + ((pos as u32 - a) / bl) * bl } else { a };
-        let bar_no = (bar_start - a) / bl + 1;
-        ui.label(egui::RichText::new(format!("PATTERN — {} bar {}", self.sections[sel].name, bar_no)).small().strong().color(DIM));
+        let bars = self.sections[sel].bars.max(1);
+        if self.pat_sel != sel {
+            self.pat_sel = sel;
+            self.pat_bar = 0;
+        }
+        let in_section = playing && pos >= a as f64 && pos < b as f64;
+        if self.pat_follow && in_section {
+            self.pat_bar = (pos as u32 - a) / bl;
+        }
+        self.pat_bar = self.pat_bar.min(bars - 1);
+        let bar = self.pat_bar;
+        let bar_start = a + bar * bl;
+        let n_edits = self.sections[sel].edits.len();
+        let bar_edits = self.sections[sel].edits.iter().filter(|e| e.bar == bar).count();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("PATTERN — {}", self.sections[sel].name)).small().strong().color(DIM));
+            ui.add_space(6.0);
+            if ui.add_enabled(bar > 0, egui::Button::new("◀").small()).on_hover_text("Previous bar").clicked() {
+                self.pat_bar -= 1;
+                self.pat_follow = false;
+            }
+            ui.label(egui::RichText::new(format!("Bar {} / {}", bar + 1, bars)).small().strong());
+            if ui.add_enabled(bar + 1 < bars, egui::Button::new("▶").small()).on_hover_text("Next bar").clicked() {
+                self.pat_bar += 1;
+                self.pat_follow = false;
+            }
+            ui.toggle_value(&mut self.pat_follow, egui::RichText::new("Follow").small())
+                .on_hover_text("Show the bar that's playing. Stepping with ◀ ▶ turns this off.");
+            ui.add_space(8.0);
+            if ui.add_enabled(bar_edits > 0, egui::Button::new("Clear bar edits").small()).clicked() {
+                self.sections[sel].edits.retain(|e| e.bar != bar);
+            }
+            if ui.add_enabled(n_edits > 0, egui::Button::new("Clear section edits").small()).clicked() {
+                self.sections[sel].edits.clear();
+            }
+            ui.label(egui::RichText::new(" ? ").small().strong().color(DIM)).on_hover_text(
+                "Click a cell: nothing → soft → hard → nothing.\nThe drummer still adds the feel, timing and\nfine dynamics; outlined cells are your edits.",
+            );
+        });
         ui.add_space(3.0);
-        pattern_view(ui, &self.events, bar_start, meter, if playing { Some(pos) } else { None });
+        let edits: Vec<HitEdit> = self.sections[sel].edits.iter().filter(|e| e.bar == bar).copied().collect();
+        if let Some((row, step, shown)) = pattern_view(ui, &self.events, bar_start, meter, if in_section { Some(pos) } else { None }, &edits) {
+            let cur = edits.iter().find(|e| e.row == row && e.step == step).map(|e| e.level).unwrap_or(shown);
+            let level = (cur + 1) % 3;
+            let ed = &mut self.sections[sel].edits;
+            ed.retain(|e| !(e.bar == bar && e.row == row && e.step == step));
+            ed.push(HitEdit { bar, step, row, level });
+            ed.sort_by_key(|e| (e.bar, e.step, e.row));
+        }
     }
 
     fn kit_panel(&mut self, ui: &mut egui::Ui, clock: f64, last_hit: &[f64; NPIECE]) {
@@ -1156,6 +1262,111 @@ impl App {
         ui.label(egui::RichText::new("The mixer changes the sound only. MIDI out stays the same, so another drum plug-in gets the full performance.").small().color(DIM));
     }
 
+    /// "General MIDI", the name of a saved map that matches, or "Custom".
+    fn map_label(&self, map: &DrumMap) -> String {
+        if *map == gm_map() {
+            return "General MIDI".into();
+        }
+        self.drum_maps.iter().find(|p| map_from(&p.notes) == *map).map(|p| p.name.clone()).unwrap_or_else(|| "Custom".into())
+    }
+
+    /// Edit the note each drum is sent on; save and recall named maps.
+    fn drum_map_window(&mut self, ctx: &egui::Context) {
+        if !self.map_open {
+            return;
+        }
+        let mut open = true;
+        let mut map = self.engine.shared.lock().unwrap().drum_map;
+        let before = map;
+        egui::Window::new("Drum map")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(ctx.screen_rect().center() - Vec2::new(260.0, 260.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "The MIDI note each drum is sent on. General MIDI suits Logic's Drum Kit Designer / Drummer, \
+                         Addictive Drums, EZdrummer, Superior Drummer and most drum plug-ins. For anything else, set \
+                         the notes from its manual or key map and save them as a map.",
+                    )
+                    .small()
+                    .color(DIM),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Map");
+                    egui::ComboBox::from_id_salt("drum-map").width(200.0).selected_text(self.map_label(&map)).show_ui(ui, |ui| {
+                        if ui.selectable_label(map == gm_map(), "General MIDI").clicked() {
+                            map = gm_map();
+                        }
+                        for p in &self.drum_maps {
+                            let m = map_from(&p.notes);
+                            if ui.selectable_label(map == m, &p.name).clicked() {
+                                map = m;
+                            }
+                        }
+                    });
+                    if ui.button("Reset to General MIDI").clicked() {
+                        map = gm_map();
+                    }
+                });
+                ui.add_space(6.0);
+                egui::Grid::new("map-grid").num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
+                    for (i, p) in Piece::ALL.iter().enumerate() {
+                        ui.label(p.label());
+                        let n = &mut map[p.idx()];
+                        ui.add(egui::DragValue::new(n).range(0..=127).custom_formatter(|v, _| note_name(v as u8)).speed(0.15));
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.map_name).hint_text("Name, e.g. My e-kit").desired_width(180.0));
+                    let name = self.map_name.trim().to_string();
+                    if ui.add_enabled(!name.is_empty(), egui::Button::new("Save map")).clicked() {
+                        let mut list = load_drum_maps();
+                        list.retain(|p| p.name != name);
+                        list.push(DrumMapPreset { name: name.clone(), notes: map.to_vec() });
+                        list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                        self.status = match store_drum_maps(&list) {
+                            Ok(()) => format!("Saved drum map \"{name}\""),
+                            Err(e) => format!("Couldn't save the drum map: {e}"),
+                        };
+                        self.drum_maps = list;
+                        self.map_name.clear();
+                    }
+                    let current = self.drum_maps.iter().find(|p| map_from(&p.notes) == map).map(|p| p.name.clone());
+                    if let Some(cur) = current
+                        && ui.button(format!("Delete \"{cur}\"")).clicked()
+                    {
+                        let mut list = load_drum_maps();
+                        list.retain(|p| p.name != cur);
+                        let _ = store_drum_maps(&list);
+                        self.drum_maps = list;
+                    }
+                });
+                // two drums on one note is fine (e.g. half-open on the open note), but say so
+                let mut dup = Vec::new();
+                for a in Piece::ALL {
+                    for b in Piece::ALL {
+                        if a.idx() < b.idx() && map[a.idx()] == map[b.idx()] && !matches!((a, b), (Piece::HatOpen, Piece::HatHalf)) {
+                            dup.push(format!("{} + {}", a.label(), b.label()));
+                        }
+                    }
+                }
+                if !dup.is_empty() {
+                    ui.label(egui::RichText::new(format!("Same note: {}", dup.join(", "))).small().color(ACCENT));
+                }
+            });
+        if map != before {
+            self.engine.shared.lock().unwrap().drum_map = map;
+        }
+        self.map_open = open;
+    }
+
     fn daw_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("USE IN ANY DAW").small().strong().color(ACCENT));
@@ -1169,6 +1380,14 @@ impl App {
             if ui.button("Quick save to Music folder").on_hover_text("Saves the whole song to Music / Session Drummer").clicked() {
                 self.export(true, true);
             }
+            let map = self.engine.shared.lock().unwrap().drum_map;
+            if ui
+                .selectable_label(self.map_open, format!("Drum map: {}", self.map_label(&map)))
+                .on_hover_text("Which MIDI note each drum is sent on (MIDI out and saved MIDI files)")
+                .clicked()
+            {
+                self.map_open = !self.map_open;
+            }
             ui.separator();
             if engine::PLUGIN {
                 let mut sh = self.engine.shared.lock().unwrap();
@@ -1176,7 +1395,7 @@ impl App {
                     .on_hover_text("Play/stop, position and tempo come from your DAW. Untick to jam on your own.");
                 ui.checkbox(&mut sh.midi_on, "Send MIDI to host")
                     .on_hover_text("Route this plug-in's MIDI output to any drum instrument");
-                ui.label(egui::RichText::new("ⓘ Section notes").color(DIM)).on_hover_text(
+                ui.label(egui::RichText::new("(?) Section notes").color(DIM)).on_hover_text(
                     "Steer the drummer from your DAW: put MIDI notes on this track. C0 plays the first section, C#0 the second, \
                      and so on up to B0 (the note is shown on each section above). The drummer loops that section from the bar \
                      the note starts on, until the next section note. Stop the DAW and it goes back to the song. \
@@ -1226,7 +1445,13 @@ impl App {
         };
         let msg = if self.status.is_empty() { midi } else { format!("{}    ·    {}", self.status, midi) };
         ui.label(egui::RichText::new(msg).small().color(DIM));
-        ui.label(egui::RichText::new("Notes use the General MIDI drum layout (kick 36, snare 38, hi-hat 42…) on channel 10, so any drum plug-in plays them.").small().color(DIM));
+        let gm = self.engine.shared.lock().unwrap().drum_map == gm_map();
+        let txt = if gm {
+            "Notes use the General MIDI drum layout (kick 36, snare 38, hi-hat 42…) on channel 10, so any drum plug-in plays them. Change it under Drum map."
+        } else {
+            "Notes use your drum map (see Drum map), on channel 10."
+        };
+        ui.label(egui::RichText::new(txt).small().color(DIM));
     }
 }
 
@@ -1469,18 +1694,13 @@ fn draw_kit(p: &egui::Painter, rect: Rect, perf: &Perf, clock: f64, last: &[f64;
     hit
 }
 
-fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, playhead: Option<f64>) {
+/// Draws one bar. A click returns (row, step, the level shown there: 0 none,
+/// 1 soft, 2 hard) so the caller can cycle it.
+fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, playhead: Option<f64>, edits: &[HitEdit]) -> Option<(u8, u8, u8)> {
     let n = meter.steps();
-    let rows: [(&str, &[Piece]); 6] = [
-        ("Cymbals", &[Piece::Crash, Piece::China, Piece::Splash, Piece::Ride, Piece::RideBell]),
-        ("Hi-hat", &[Piece::HatClosed, Piece::HatOpen, Piece::HatHalf, Piece::HatPedal]),
-        ("Toms", &[Piece::TomHigh, Piece::TomMid, Piece::TomFloor]),
-        ("Snare", &[Piece::Snare, Piece::SideStick, Piece::Clap]),
-        ("Kick", &[Piece::Kick]),
-        ("Perc", &[Piece::Tambourine, Piece::Shaker, Piece::Cowbell, Piece::CongaHi, Piece::CongaLo]),
-    ];
+    let rows = &PATTERN_ROWS;
     let h = (ui.available_height() - 4.0).clamp(90.0, 170.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 8.0, PANEL);
     let lw = 66.0;
@@ -1498,16 +1718,23 @@ fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, 
             }
         }
     }
+    let hover = resp.hover_pos();
+    let mut clicked = None;
     let play_step = playhead.map(|ph| ((ph - bar_start as f64) / STEP as f64) as usize);
     for (ri, (name, _)) in rows.iter().enumerate() {
         let y = rect.top() + 4.0 + ri as f32 * rh;
         p.text(Pos2::new(rect.left() + 10.0, y + rh / 2.0), Align2::LEFT_CENTER, *name, FontId::proportional(11.5), DIM);
         for s in 0..n {
-            let r = Rect::from_min_size(Pos2::new(rect.left() + lw + s as f32 * gw, y), Vec2::new(gw, rh)).shrink(1.5);
+            let cell = Rect::from_min_size(Pos2::new(rect.left() + lw + s as f32 * gw, y), Vec2::new(gw, rh));
+            let r = cell.shrink(1.5);
             let beat = s % meter.group() == 0;
             let mut bg = if beat { Color32::from_rgb(0x30, 0x30, 0x35) } else { Color32::from_rgb(0x29, 0x29, 0x2d) };
             if play_step == Some(s) {
                 bg = Color32::from_rgb(0x44, 0x40, 0x30);
+            }
+            let hovered = hover.is_some_and(|h| cell.contains(h));
+            if hovered {
+                bg = bg.gamma_multiply(1.5);
             }
             p.rect_filled(r, 3.0, bg);
             let v = cells[ri][s];
@@ -1515,8 +1742,19 @@ fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, 
                 let a = 0.25 + 0.75 * (v as f32 / 127.0);
                 p.rect_filled(r.shrink(2.0), 2.0, ACCENT.gamma_multiply(a));
             }
+            if edits.iter().any(|e| e.row as usize == ri && e.step as usize == s) {
+                p.rect_stroke(r, 3.0, Stroke::new(1.5_f32, TEXT), egui::StrokeKind::Inside);
+            }
+            if hovered && resp.clicked() {
+                let shown = if v == 0 { 0 } else if v < 85 { 1 } else { 2 };
+                clicked = Some((ri as u8, s as u8, shown));
+            }
         }
     }
+    if hover.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    clicked
 }
 
 /// How many sections can be cued by a MIDI note.

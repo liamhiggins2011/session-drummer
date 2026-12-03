@@ -6,8 +6,9 @@
 #         -DSD_CLAP="$PWD/target/bundled/Session Drummer.clap" -DCMAKE_BUILD_TYPE=Release
 #   cmake --build target/au
 #
-# Both plug-ins in the CLAP become Audio Units: "Session Drummer" (aumu, an
-# instrument with stereo + multi-output) and "Session Drummer FX" (aufx).
+# All three plug-ins in the CLAP become Audio Units: "Session Drummer" (aumu, an
+# instrument with stereo + multi-output), "Session Drummer FX" (aufx) and
+# "Session Drummer MIDI" (aumi, for Logic's MIDI FX slot).
 cmake_minimum_required(VERSION 3.21)
 
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")

@@ -248,7 +248,7 @@ fn main() -> eframe::Result<()> {
         let hits = sh.last_hit.iter().filter(|t| **t > 0.0).count();
         println!("audio_ok={} events={} pos={:.0} clock={:.2} pieces_hit={} level={:.3}", sh.audio_ok, app.events.len(), sh.pos, sh.clock, hits, sh.level);
         println!("{}", app.engine.midi_status.lock().unwrap());
-        let bytes = midifile::write(&app.events, (0, song_ticks(&app.sections)), app.tempo, "test", &meter_changes(&app.sections, (0, song_ticks(&app.sections))));
+        let bytes = midifile::write(&app.events, (0, song_ticks(&app.sections)), app.tempo, "test", &meter_changes(&app.sections, (0, song_ticks(&app.sections))), &groove::gm_map());
         std::fs::write("shots/selftest.mid", &bytes).ok();
         println!("midi bytes={}", bytes.len());
         std::process::exit(0);

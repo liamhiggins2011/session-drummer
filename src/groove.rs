@@ -879,6 +879,82 @@ pub struct Section {
     pub seed: u64,
     #[serde(default)]
     pub meter: Meter,
+    /// Hits drawn in by hand in the pattern view (Logic Drummer style). They
+    /// override what the drummer would play in that cell; the engine still
+    /// adds the feel, timing and fine dynamics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<HitEdit>,
+}
+
+/// The MIDI note each drum is sent on (index = `Piece::idx`).
+pub type DrumMap = [u8; NPIECE];
+
+/// General MIDI drum notes: what Logic's Drum Kit Designer / Drummer (GM mode),
+/// Addictive Drums, EZdrummer and most drum plug-ins expect by default.
+pub fn gm_map() -> DrumMap {
+    let mut m = [0u8; NPIECE];
+    for p in Piece::ALL {
+        m[p.idx()] = p.note();
+    }
+    m
+}
+
+/// "C1 (36)": a note as DAWs that call note 60 "C3" (Logic, Cubase, Ableton) name it.
+pub fn note_name(n: u8) -> String {
+    const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    format!("{}{} ({n})", N[n as usize % 12], n as i32 / 12 - 2)
+}
+
+/// One hand-edited cell of the pattern view: bar (from 0 in its section), 16th
+/// step, row of `PATTERN_ROWS`, and level (0 = nothing, 1 = soft, 2 = hard).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HitEdit {
+    pub bar: u32,
+    pub step: u8,
+    pub row: u8,
+    pub level: u8,
+}
+
+/// The rows of the pattern view, top to bottom, and the pieces each one shows.
+pub const PATTERN_ROWS: [(&str, &[Piece]); 6] = [
+    ("Cymbals", &[Piece::Crash, Piece::China, Piece::Splash, Piece::Ride, Piece::RideBell]),
+    ("Hi-hat", &[Piece::HatClosed, Piece::HatOpen, Piece::HatHalf, Piece::HatPedal]),
+    ("Toms", &[Piece::TomHigh, Piece::TomMid, Piece::TomFloor]),
+    ("Snare", &[Piece::Snare, Piece::SideStick, Piece::Clap]),
+    ("Kick", &[Piece::Kick]),
+    ("Perc", &[Piece::Tambourine, Piece::Shaker, Piece::Cowbell, Piece::CongaHi, Piece::CongaLo]),
+];
+
+/// Velocity of a hand-drawn soft / hard hit before the engine's dynamics.
+pub fn edit_vel(level: u8, loud_scale: f32) -> f32 {
+    if level >= 2 { 112.0 * loud_scale.max(0.85) } else { 60.0 * loud_scale.max(0.85) }
+}
+
+/// Put the hand-drawn cells of one bar into its hits.
+fn apply_edits(hits: &mut Vec<(u8, Piece, f32, i16)>, edits: &[HitEdit], bar: u32, n: usize, loud_scale: f32) {
+    for e in edits.iter().filter(|e| e.bar == bar && (e.step as usize) < n) {
+        let Some((_, pieces)) = PATTERN_ROWS.get(e.row as usize) else { continue };
+        // play it on whatever the drummer uses in that row this bar (ride or
+        // crash, closed or half-open hat...), the most common one
+        let mut count = [0u32; NPIECE];
+        for h in hits.iter().filter(|h| pieces.contains(&h.1) && h.1 != Piece::HatPedal) {
+            count[h.1.idx()] += 1;
+        }
+        let piece = pieces
+            .iter()
+            .copied()
+            .filter(|p| *p != Piece::HatPedal)
+            .max_by_key(|p| (count[p.idx()], match *p {
+                // otherwise the everyday choice for that row
+                Piece::Crash | Piece::HatClosed | Piece::TomMid | Piece::Snare | Piece::Kick | Piece::Tambourine => 1,
+                _ => 0,
+            }))
+            .unwrap_or(pieces[0]);
+        hits.retain(|h| !(h.0 == e.step && pieces.contains(&h.1)));
+        if e.level > 0 {
+            hits.push((e.step, piece, edit_vel(e.level, loud_scale), 0));
+        }
+    }
 }
 
 /// Time signature of a section.
@@ -1186,8 +1262,12 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
             } else if open_wanted || washy {
                 b.hit(s, Piece::HatOpen, v);
                 was_open = !washy;
-            } else if foot > 0.55 && rng.chance((foot - 0.55) * 1.6) {
-                // the foot has eased off: a looser, sizzling stroke
+            } else if foot > 0.75 && s % 4 == 0 && rng.chance((foot - 0.75) * 2.4) {
+                // foot right off the pedal: big washy strokes on the beat
+                b.hit(s, Piece::HatOpen, v * 0.95);
+            } else if rng.chance(((foot - 0.12) / 0.5).clamp(0.0, 1.0)) {
+                // the foot has eased off: a looser, sizzling stroke. The whole
+                // slider range counts: a quarter of the way already loosens a few.
                 b.hit(s, Piece::HatHalf, v * 0.95);
             } else {
                 b.hit(s, Piece::HatClosed, v);
@@ -1605,6 +1685,7 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
             }
             two_hands(&mut hits);
             dedupe(&mut hits);
+            apply_edits(&mut hits, &sec.edits, bar, n, loud_scale);
             prev_fill = fill_from < n;
             let bar_tick = start + bar * bar_len;
             for (step, piece, vel, off) in hits {
@@ -1771,7 +1852,7 @@ pub fn meter_changes(sections: &[Section], range: (u32, u32)) -> Vec<(u32, Meter
 mod tests {
     use super::*;
 
-    fn song(st: &Style, meter: Meter, f: impl Fn(&mut Perf)) -> Vec<Section> {
+    pub(super) fn song(st: &Style, meter: Meter, f: impl Fn(&mut Perf)) -> Vec<Section> {
         let names = ["Intro", "Verse", "Chorus", "Bridge", "Outro"];
         names
             .iter()
@@ -1786,7 +1867,7 @@ mod tests {
                 if i == 4 {
                     perf.ending = Ending::Stop;
                 }
-                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter }
+                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new() }
             })
             .collect()
     }
@@ -1904,5 +1985,68 @@ mod tests {
         }
         assert!(chinas > 0, "no drummer ever played the china");
         assert!(splashes > 0, "no drummer ever played the splash");
+    }
+}
+
+#[cfg(test)]
+mod hat_slider {
+    use super::*;
+    /// The Hi-hat Closed/Open slider must audibly open the hats across its whole range.
+    #[test]
+    fn hat_slider_opens_the_hats() {
+        for st in STYLES {
+            let mut prev = -1i32;
+            for ho in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                let secs = tests::song(st, Meter::Four, |p| { p.hat_open = ho; p.loudness = 0.6; });
+                let (mut closed, mut loose) = (0i32, 0i32);
+                for e in render_song(st, &secs) {
+                    match e.piece {
+                        Piece::HatClosed => closed += 1,
+                        Piece::HatHalf => loose += 1,
+                        Piece::HatOpen => loose += 2, // open counts double: wider than half-open
+                        _ => {}
+                    }
+                }
+                if closed + loose < 50 {
+                    break; // a ride player
+                }
+                assert!(loose > prev, "{}: hats didn't open further at {ho} ({loose} loose vs {prev})", st.drummer);
+                prev = loose;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    /// Clicking cells in the pattern view adds and removes hits in that bar only.
+    #[test]
+    fn hand_edits_add_and_remove_hits() {
+        let st = &STYLES[0];
+        let mut secs = tests::song(st, Meter::Four, |p| { p.fills = 0.0; p.count_in = false; });
+        secs.truncate(1);
+        let bar_len = Meter::Four.bar_ticks();
+        let at = |evs: &[Ev], bar: u32, step: u32, ps: &[Piece]| {
+            evs.iter().any(|e| ps.contains(&e.piece) && ((e.tick + STEP / 2) / STEP) == bar * 16 + step && e.tick < (bar + 1) * bar_len)
+        };
+        let kick: &[Piece] = &[Piece::Kick];
+        let snare: &[Piece] = PATTERN_ROWS[3].1;
+        let before = render_song(st, &secs);
+        assert!(at(&before, 1, 4, snare), "expected a backbeat snare to remove");
+        let step = (0..16).find(|s| !at(&before, 1, *s, kick)).unwrap();
+        secs[0].edits = vec![
+            HitEdit { bar: 1, step: step as u8, row: 4, level: 2 },
+            HitEdit { bar: 1, step: 4, row: 3, level: 0 },
+        ];
+        let after = render_song(st, &secs);
+        assert!(at(&after, 1, step, kick), "hard kick wasn't added");
+        assert!(!at(&after, 1, 4, snare), "snare wasn't removed");
+        assert!(at(&after, 2, 4, snare) == at(&before, 2, 4, snare), "edit leaked into the next bar");
+        // soft is softer than hard
+        let vel = |secs: &[Section]| render_song(st, secs).iter().find(|e| e.piece == Piece::Kick && (e.tick + STEP / 2) / STEP == 16 + step).map(|e| e.vel).unwrap();
+        let hard = vel(&secs);
+        secs[0].edits[0].level = 1;
+        assert!(vel(&secs) + 20 < hard, "soft hit isn't softer");
     }
 }

@@ -39,8 +39,10 @@ jobs:
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 3
           auval -a | tee auval-list.txt
-          grep -E '^(aumu|aufx) +[^ ]+ +SDrm' auval-list.txt > ours.txt || { echo "Session Drummer AUs not registered"; exit 1; }
-          test "$(wc -l < ours.txt)" -eq 2 || { echo "expected 2 AUs (instrument + FX)"; exit 1; }
+          grep -E '^(aumu|aufx|aumi) +[^ ]+ +SDrm' auval-list.txt > ours.txt || { echo "Session Drummer AUs not registered"; exit 1; }
+          cat ours.txt
+          test "$(wc -l < ours.txt)" -eq 3 || { echo "expected 3 AUs (instrument, audio FX, MIDI FX)"; exit 1; }
+          grep -q '^aumi ' ours.txt || { echo "the MIDI version isn't a MIDI FX (aumi)"; exit 1; }
           while read -r type sub manu _; do
             echo "::group::auval -strict $type $sub $manu"
             auval -strict -v "$type" "$sub" "$manu" | tee "auval-$type.txt"
