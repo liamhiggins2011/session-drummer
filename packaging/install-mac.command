@@ -1,20 +1,27 @@
 #!/bin/bash
-# Double-click to install Session Drummer for Ableton Live (and any other Mac DAW).
+# Double-click to install Session Drummer for Logic Pro, GarageBand, Ableton Live
+# and any other Mac DAW (Audio Unit + VST3 + CLAP).
 cd "$(dirname "$0")"
-VST3="$HOME/Library/Audio/Plug-Ins/VST3"
-CLAP="$HOME/Library/Audio/Plug-Ins/CLAP"
-mkdir -p "$VST3" "$CLAP"
-rm -rf "$VST3/Session Drummer.vst3" "$CLAP/Session Drummer.clap"
-cp -R "Session Drummer.vst3" "$VST3/"
-cp -R "Session Drummer.clap" "$CLAP/"
-# The plug-in isn't signed by an Apple developer account, so macOS quarantines it.
-xattr -dr com.apple.quarantine "$VST3/Session Drummer.vst3" "$CLAP/Session Drummer.clap" 2>/dev/null
-# Sign it on this Mac (ad-hoc) so Apple Silicon and Ableton accept it.
-codesign --force --deep --sign - "$VST3/Session Drummer.vst3" 2>/dev/null
-codesign --force --deep --sign - "$CLAP/Session Drummer.clap" 2>/dev/null
+PLUG="$HOME/Library/Audio/Plug-Ins"
+mkdir -p "$PLUG/VST3" "$PLUG/CLAP" "$PLUG/Components"
+for pair in "vst3:VST3" "clap:CLAP" "component:Components"; do
+  ext="${pair%%:*}"; dir="$PLUG/${pair#*:}"
+  [ -d "Session Drummer.$ext" ] || continue
+  rm -rf "$dir/Session Drummer.$ext"
+  cp -R "Session Drummer.$ext" "$dir/"
+  # Not signed by an Apple developer account, so macOS quarantines it...
+  xattr -dr com.apple.quarantine "$dir/Session Drummer.$ext" 2>/dev/null
+  # ...and Apple Silicon needs it signed on this Mac (ad-hoc).
+  codesign --force --deep --sign - "$dir/Session Drummer.$ext" 2>/dev/null
+done
+# Make macOS notice the new Audio Unit without a reboot.
+killall -9 AudioComponentRegistrar 2>/dev/null
 echo
-echo "Installed Session Drummer."
-echo "In Ableton: Settings > Plug-Ins > turn on 'Use VST3 Plug-In System Folders', then press Rescan."
-echo "It shows up under Plug-Ins > VST3 > Session Drummer. Drag it onto a MIDI track and press play."
+echo "Installed Session Drummer (Audio Unit, VST3 and CLAP)."
+echo
+echo "Logic Pro / GarageBand: make a Software Instrument track, click the Instrument slot >"
+echo "  AU Instruments > Session Drummer > Session Drummer (Stereo, or Multi-Output for separate drums)."
+echo "  If it's missing: Logic Pro > Settings > Plug-in Manager > Reset & Rescan Selection."
+echo "Ableton Live: Settings > Plug-Ins > turn on 'Use VST3 Plug-In System Folders' (or Audio Units) > Rescan."
 echo
 read -n 1 -s -r -p "Press any key to close."
