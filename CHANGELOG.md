@@ -28,12 +28,29 @@
   closed and half-open.
 
 ### Plug-in
+- **Audio Unit for Logic Pro, GarageBand and MainStage** (Mac). Instrument and FX
+  versions, stereo and multi-output. Built by wrapping the CLAP with
+  [clap-wrapper](https://github.com/free-audio/clap-wrapper) and checked with
+  Apple's `auval` on every build.
+- **MIDI notes pick the song section.** C0 = first section, C#0 = second… up to
+  B0. The drummer loops that section from the bar the note starts on until the
+  next section note, much like Drummer regions in Logic. With no notes it plays
+  the song as before. The timeline shows each section's note.
 - Separate outputs: the full mix on 1–2, then kick, snare, toms, hi-hat,
   cymbals and percussion dry on their own stereo pairs (checked in REAPER).
 - Output and per-drum levels can be automated from the DAW.
 - The plug-in window can be resized from its bottom-right corner.
 
 ### New
+- **China and splash cymbals.** Heavy drummers (grunge, punk, post-punk,
+  alternative, big rock) put some chorus accents on a trashy china; quieter
+  sections sometimes land a fill on a quick splash. They use the synth kit until
+  a sample folder has them (files named "china" / "splash" are picked up).
+- **My presets.** Save the selected section's settings under a name, apply them
+  to any section later (right-click to delete). Shared by the app and the
+  plug-in, kept in `~/.config/session-drummer/presets.json`.
+- **UI size** (65%–150%, bottom right, or Ctrl +/-) so the window fits a small
+  laptop screen. The plug-in window resizes to match.
 - The standalone app remembers your song, drummer, tempo, kit and mixer
   between launches.
 - Undo / redo for song edits (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, plus buttons

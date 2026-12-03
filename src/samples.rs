@@ -59,10 +59,14 @@ fn dyn_level(tok: &str) -> Option<f32> {
 fn classify(base: &str) -> Option<Piece> {
     let b = base.to_lowercase();
     let has = |s: &str| b.contains(s);
-    if has("choke") || has("splash") || has("china") || has("stomp") || has("snareoff") || has("snare2off") {
+    if has("choke") || has("stomp") || has("snareoff") || has("snare2off") {
         return None;
     }
-    Some(if has("stick") || has("rim") {
+    Some(if has("china") {
+        Piece::China
+    } else if has("splash") {
+        Piece::Splash
+    } else if has("stick") || has("rim") {
         Piece::SideStick
     } else if has("snare") || has("sd_") || b.starts_with("sd") {
         Piece::Snare
@@ -296,7 +300,8 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
             }
             if let Some(list) = list {
                 let max = match piece {
-                    Piece::Crash | Piece::Ride | Piece::RideBell => 8.0,
+                    Piece::Crash | Piece::China | Piece::Ride | Piece::RideBell => 8.0,
+                    Piece::Splash => 3.0,
                     Piece::HatOpen | Piece::HatHalf | Piece::TomFloor | Piece::TomMid | Piece::TomHigh => 2.5,
                     _ => 1.6,
                 };
@@ -563,7 +568,7 @@ pub fn strike(sv: &mut SVoice, piece: Piece, vel: u8, rnd: f32) {
         Piece::Snare => (0.28, 0.35),
         Piece::TomHigh | Piece::TomMid | Piece::TomFloor => (0.2, 0.15),
         Piece::Kick => (0.1, 0.0),
-        Piece::Ride | Piece::Crash => (0.15, 0.0),
+        Piece::Ride | Piece::Crash | Piece::China | Piece::Splash => (0.15, 0.0),
         _ => return,
     };
     sv.tilt = (a * spread + (v - 0.75).max(0.0) * hard * 4.0 * spread).clamp(-0.4, 0.6);
@@ -596,13 +601,14 @@ pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut
         Piece::TomFloor => 0.15,
         Piece::Tambourine => 0.35,
         Piece::Shaker => -0.35,
+        Piece::China => 0.4,
         _ => 0.0,
     } * width;
     let send = match piece {
         Piece::Kick => 0.2,
         Piece::Snare | Piece::SideStick | Piece::Clap => 0.8,
         Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 0.7,
-        Piece::Crash | Piece::Ride | Piece::RideBell => 0.25,
+        Piece::Crash | Piece::China | Piece::Splash | Piece::Ride | Piece::RideBell => 0.25,
         _ => 0.3,
     };
     Some(SVoice {

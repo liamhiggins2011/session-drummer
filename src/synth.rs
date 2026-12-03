@@ -117,6 +117,8 @@ impl Voice {
             Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::HatPedal => -0.3,
             Piece::Ride | Piece::RideBell => 0.35,
             Piece::Crash => -0.2,
+            Piece::Splash => -0.05,
+            Piece::China => 0.5,
             Piece::TomHigh => -0.15,
             Piece::TomMid => 0.1,
             Piece::TomFloor => 0.3,
@@ -132,7 +134,7 @@ impl Voice {
             Piece::Snare | Piece::SideStick | Piece::Clap => 1.0,
             Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 0.9,
             Piece::HatClosed | Piece::HatPedal | Piece::HatOpen | Piece::HatHalf => 0.3,
-            Piece::Ride | Piece::RideBell | Piece::Crash => 0.45,
+            Piece::Ride | Piece::RideBell | Piece::Crash | Piece::China | Piece::Splash => 0.45,
             _ => 0.6,
         };
         Voice {
@@ -267,6 +269,21 @@ impl Voice {
                 self.lp1 += a(3500.0 / e.hat_bright) * (m - self.lp1);
                 let h = m - self.lp1;
                 h * (-t * 1.5 / e.cym_decay).exp() * (0.55 + 0.45 * (-t * 12.0).exp()) * 0.95
+            }
+            Piece::Splash => {
+                // small and bright: a quick "tsh" that's gone in a second
+                let m = self.metal(sr, 4.4) * 0.5 + noise * 0.6;
+                self.lp1 += a(5200.0 / e.hat_bright) * (m - self.lp1);
+                let h = m - self.lp1;
+                h * (-t * 5.0 / e.cym_decay).exp() * (0.5 + 0.5 * (-t * 25.0).exp()) * 0.85
+            }
+            Piece::China => {
+                // upturned edge: lower, darker partials, saturated into a trashy roar
+                let m = self.metal(sr, 2.3) * 0.7 + noise * 0.55;
+                self.lp1 += a(1800.0 / e.hat_bright) * (m - self.lp1);
+                let h = m - self.lp1;
+                let trash = (h * 3.5).tanh() * 0.45 + h * 0.35;
+                trash * (-t * 2.6 / e.cym_decay).exp() * (0.5 + 0.5 * (-t * 9.0).exp())
             }
             Piece::TomHigh | Piece::TomMid | Piece::TomFloor => {
                 let base = match self.piece {
@@ -563,10 +580,11 @@ impl Kit {
                 }
                 .clamp(0.88, 1.1);
                 if let Some(sv) = crate::samples::voice(&sk, piece, vel, rnd, &mut self.last, pitch, e.width, self.big) {
-                    if matches!(piece, Piece::Crash | Piece::Ride | Piece::RideBell) {
+                    if matches!(piece, Piece::Crash | Piece::China | Piece::Splash | Piece::Ride | Piece::RideBell) {
                         // re-striking a ringing cymbal: one wash, not a growing pile of copies
-                        let rate = if piece == Piece::Crash { 3.0 } else { 5.0 };
-                        for v in self.svoices.iter_mut().filter(|v| v.kind == sv.kind || (piece != Piece::Crash && v.kind / 2 == sv.kind / 2)) {
+                        let crashy = matches!(piece, Piece::Crash | Piece::China | Piece::Splash);
+                        let rate = if crashy { 3.0 } else { 5.0 };
+                        for v in self.svoices.iter_mut().filter(|v| v.kind == sv.kind || (!crashy && v.kind / 2 == sv.kind / 2)) {
                             v.choke_with(rate);
                         }
                     }

@@ -29,11 +29,9 @@ mod engine;
 use groove::PPQ;
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, resizable_window::ResizableWindow, EguiState};
-use player::{Out, Player, Shared};
+use player::{Cue, Out, Player, Shared, CUE_HIGH, CUE_LOW};
 use std::sync::{Arc, Mutex};
 
-const WIDTH: u32 = 1320;
-const HEIGHT: u32 = 840;
 const CH10: u8 = 9;
 
 const STEREO: NonZeroU32 = NonZeroU32::new(2).unwrap();
@@ -99,7 +97,7 @@ fn gain_param(name: &str) -> FloatParam {
 impl DrummerParams {
     fn new() -> DrummerParams {
         DrummerParams {
-            editor_state: EguiState::from_size(WIDTH, HEIGHT),
+            editor_state: EguiState::from_size(ui::BASE_SIZE.0 as u32, ui::BASE_SIZE.1 as u32),
             song: Mutex::new(String::new()),
             output: gain_param("Output"),
             kick: gain_param("Kick"),
@@ -115,6 +113,13 @@ impl DrummerParams {
     fn levels(&self) -> [&FloatParam; 6] {
         [&self.kick, &self.snare, &self.toms, &self.hats, &self.cymbals, &self.perc]
     }
+}
+
+/// Length of one host bar in ticks (4/4 when the host doesn't say).
+fn bar_ticks(t: &Transport) -> f64 {
+    let num = t.time_sig_numerator.unwrap_or(4).max(1) as f64;
+    let den = t.time_sig_denominator.unwrap_or(4).max(1) as f64;
+    num * 4.0 / den * PPQ as f64
 }
 
 /// `FX = false`: instrument. `FX = true`: the same drummer as an audio effect, for hosts
@@ -168,6 +173,23 @@ impl<const FX: bool> SessionDrummer<FX> {
             sh.tempo = tp;
         }
         if t.playing {
+            if let (Some(beats), Some(cue)) = (t.pos_beats(), sh.cue.as_mut()) {
+                // a cued section loops, counted from the bar where its note began
+                let ticks = beats * PPQ as f64;
+                let bar = bar_ticks(t);
+                let origin = *cue.origin.get_or_insert((ticks / bar).floor() * bar);
+                let (a, b) = cue.range;
+                let len = b.saturating_sub(a).max(1) as f64;
+                let target = a as f64 + (ticks - origin).rem_euclid(len);
+                if !sh.playing || (target - sh.pos).abs() > 4.0 {
+                    sh.seek = None;
+                    sh.pos = target;
+                    self.player.resync(sh);
+                }
+                sh.playing = true;
+                self.host_was_playing = true;
+                return;
+            }
             match t.pos_beats() {
                 Some(beats) => {
                     let (a, b) = sh.range;
@@ -194,8 +216,32 @@ impl<const FX: bool> SessionDrummer<FX> {
             }
         } else if self.host_was_playing {
             sh.playing = false;
+            // the next play starts from the song again, until a note says otherwise
+            sh.cue = None;
         }
         self.host_was_playing = t.playing;
+    }
+
+    /// A note-on from the host: C0…B0 cue a section (held notes are latched).
+    fn cue_note(&self, sh: &mut Shared, t: &Transport, timing: u32, note: u8) {
+        if !(CUE_LOW..=CUE_HIGH).contains(&note) {
+            return;
+        }
+        let section = (note - CUE_LOW) as usize;
+        let Some((range, events)) = sh.cue_tracks.get(section).cloned() else {
+            return;
+        };
+        // where the note sits on the host timeline, snapped to the nearest bar
+        // line (a note played a little late still starts the section's bar 1)
+        let origin = match (t.playing, t.pos_beats(), t.tempo) {
+            (true, Some(beats), Some(bpm)) => {
+                let ticks = (beats + timing as f64 / self.sr as f64 * bpm / 60.0) * PPQ as f64;
+                let bar = bar_ticks(t);
+                Some((ticks / bar).round() * bar)
+            }
+            _ => None,
+        };
+        sh.cue = Some(Cue { section, events, range, origin });
     }
 
     /// Turn the player's hits into timed note on/off pairs for the host.
@@ -243,7 +289,8 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
 
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = if FX { FX_LAYOUTS } else { INSTRUMENT_LAYOUTS };
 
-    const MIDI_INPUT: MidiConfig = MidiConfig::None;
+    // notes C0–B0 on the instrument's track pick a section (see player::CUE_LOW)
+    const MIDI_INPUT: MidiConfig = if FX { MidiConfig::None } else { MidiConfig::Basic };
     const MIDI_OUTPUT: MidiConfig = if FX { MidiConfig::None } else { MidiConfig::Basic };
 
     type SysExMessage = ();
@@ -258,16 +305,23 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
         let params = self.params.clone();
         create_egui_editor(
             self.params.editor_state.clone(),
-            (),
+            None::<f32>,
             |ctx, _| ui::style(ctx),
-            move |ctx, _setter, _| {
+            move |ctx, _setter, shown_zoom| {
                 let mut guard = app.lock().unwrap();
                 match guard.as_mut() {
                     Some(app) => {
                         // drag the bottom-right corner to resize the window
                         ResizableWindow::new("session-drummer")
-                            .min_size(egui::Vec2::new(1180.0, 760.0))
+                            .min_size(egui::Vec2::new(ui::MIN_SIZE.0, ui::MIN_SIZE.1))
                             .show(ctx, &params.editor_state, |ui| app.draw_in(ui));
+                        // a new UI size: make the window fit it (not on opening,
+                        // so a size the user dragged to is kept)
+                        if shown_zoom.is_some_and(|z| (z - app.zoom).abs() > 1e-3) {
+                            let (w, h) = ui::BASE_SIZE;
+                            params.editor_state.set_requested_size(((w * app.zoom).round() as u32, (h * app.zoom).round() as u32));
+                        }
+                        *shown_zoom = Some(app.zoom);
                         if let Ok(json) = serde_json::to_string(&app.save()) {
                             let mut song = params.song.lock().unwrap();
                             if *song != json {
@@ -316,10 +370,22 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
         if self.scratch.len() < frames * 2 {
             self.scratch.resize(frames * 2, 0.0);
         }
+        // the last section note in this block wins
+        let mut cue = None;
+        while let Some(ev) = context.next_event() {
+            if let NoteEvent::NoteOn { timing, note, .. } = ev
+                && (CUE_LOW..=CUE_HIGH).contains(&note)
+            {
+                cue = Some((timing, note));
+            }
+        }
         let transport = context.transport().clone();
         let midi_on = {
             let shared = self.shared.clone();
             let mut sh = shared.lock().unwrap();
+            if let Some((timing, note)) = cue {
+                self.cue_note(&mut sh, &transport, timing, note);
+            }
             self.follow_host(&mut sh, &transport);
             for (t, p) in sh.trim.iter_mut().zip(self.params.levels()) {
                 *t = p.smoothed.next_step(frames as u32);

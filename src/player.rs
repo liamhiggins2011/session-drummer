@@ -35,7 +35,29 @@ pub struct Shared {
     pub mix: [crate::synth::Channel; 6],
     /// Plug-in only: per-group level automated by the host (1 = unchanged).
     pub trim: [f32; 6],
+    /// Plug-in only: a section picked by a MIDI note on the drummer's track.
+    /// While set, the player loops that section instead of the song.
+    pub cue: Option<Cue>,
+    /// Each section's range and hits, ready for a cue (built with the song).
+    pub cue_tracks: Arc<Vec<((u32, u32), Arc<Vec<Ev>>)>>,
 }
+
+/// A section the DAW asked for with a MIDI note, like a Logic Drummer region.
+#[derive(Clone)]
+pub struct Cue {
+    pub section: usize,
+    pub events: Arc<Vec<Ev>>,
+    pub range: (u32, u32),
+    /// Host position (ticks) where the cued section's first bar falls; set
+    /// when the host is next seen playing if the note came while stopped.
+    pub origin: Option<f64>,
+}
+
+/// MIDI notes that pick a section: C0 (24) is the first section, C#0 the
+/// second… up to B0 (35), the twelfth. (Logic / Ableton name 24 "C0";
+/// REAPER and some others call it C1.)
+pub const CUE_LOW: u8 = 24;
+pub const CUE_HIGH: u8 = 35;
 
 
 impl Shared {
@@ -66,6 +88,8 @@ impl Shared {
             hat_layers: None,
             mix: [crate::synth::Channel::default(); 6],
             trim: [1.0; 6],
+            cue: None,
+            cue_tracks: Arc::new(Vec::new()),
         }
     }
 }
@@ -95,12 +119,20 @@ impl Player {
 
     /// Re-find the next event after an outside position change.
     pub fn resync(&mut self, sh: &Shared) {
-        self.cursor = sh.events.partition_point(|e| (e.tick as f64) < sh.pos);
+        self.cursor = Self::active(sh).0.partition_point(|e| (e.tick as f64) < sh.pos);
+    }
+
+    /// What is playing: a cued section (looped) or the app's song/section.
+    fn active(sh: &Shared) -> (Arc<Vec<Ev>>, (u32, u32), bool) {
+        match &sh.cue {
+            Some(c) => (c.events.clone(), c.range, true),
+            None => (sh.events.clone(), sh.range, sh.loop_on),
+        }
     }
 
     pub fn process(&mut self, sh: &mut Shared, sr: f32, out: &mut [f32], channels: usize, emit: &mut dyn FnMut(usize, Out)) {
         let frames = out.len() / channels.max(1);
-        let events = sh.events.clone();
+        let (events, range, looping) = Self::active(sh);
         let ptr = Arc::as_ptr(&events) as usize;
         if ptr != self.events_ptr {
             self.events_ptr = ptr;
@@ -133,18 +165,18 @@ impl Player {
             if sh.playing {
                 while self.cursor < events.len() && (events[self.cursor].tick as f64) <= sh.pos {
                     let e = events[self.cursor];
-                    if e.tick >= sh.range.0 {
+                    if e.tick >= range.0 {
                         self.fire(sh, e.piece, e.vel, f, emit);
                     }
                     self.cursor += 1;
                 }
                 sh.pos += ticks_per_sample;
-                if sh.pos >= sh.range.1 as f64 {
-                    if sh.loop_on {
-                        sh.pos = sh.range.0 as f64;
+                if sh.pos >= range.1 as f64 {
+                    if looping {
+                        sh.pos = range.0 as f64;
                     } else {
                         sh.playing = false;
-                        sh.pos = sh.range.0 as f64;
+                        sh.pos = range.0 as f64;
                         emit(f, Out::AllOff);
                     }
                     self.cursor = events.partition_point(|e| (e.tick as f64) < sh.pos);
@@ -186,3 +218,39 @@ impl Player {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(tick: u32) -> Ev {
+        Ev { tick, piece: Piece::Kick, vel: 100, sec: 0 }
+    }
+
+    /// A cued section loops on its own range and hits, whatever the song is set to.
+    #[test]
+    fn cue_loops_its_section() {
+        let mut sh = Shared::new();
+        sh.sound_on = false;
+        sh.events = Arc::new(vec![ev(0), ev(5000)]);
+        sh.range = (0, 10_000);
+        sh.loop_on = false;
+        sh.tempo = 120.0;
+        sh.playing = true;
+        // the cue: one hit per loop of 480 ticks starting at 2000
+        sh.cue = Some(Cue { section: 1, events: Arc::new(vec![ev(2000)]), range: (2000, 2480), origin: Some(0.0) });
+        sh.pos = 2000.0;
+        let mut pl = Player::new();
+        pl.resync(&sh);
+        let mut hits = Vec::new();
+        let mut buf = vec![0.0; 2 * 4800];
+        // 2 s at 48 kHz and 120 bpm = 4 beats = 4 loops of the cued beat
+        for _ in 0..20 {
+            pl.process(&mut sh, 48_000.0, &mut buf, 2, &mut |_, o| hits.push(o));
+        }
+        let notes = hits.iter().filter(|o| matches!(o, Out::Note(36, _))).count();
+        assert_eq!(notes, 4, "{hits:?}");
+        assert!(sh.playing, "a cue never runs off the end");
+        assert!((2000.0..2480.0).contains(&sh.pos));
+    }
+}

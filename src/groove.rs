@@ -24,9 +24,11 @@ pub enum Piece {
     Cowbell,
     CongaHi,
     CongaLo,
+    China,
+    Splash,
 }
 
-pub const NPIECE: usize = 19;
+pub const NPIECE: usize = 21;
 
 /// Mixer channels the kit pieces are grouped into.
 pub const GROUPS: [&str; 6] = ["Kick", "Snare", "Toms", "Hi-hat", "Cymbals", "Percussion"];
@@ -39,7 +41,7 @@ impl Piece {
             Piece::Snare | Piece::SideStick | Piece::Clap => 1,
             Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 2,
             Piece::HatClosed | Piece::HatPedal | Piece::HatOpen | Piece::HatHalf => 3,
-            Piece::Ride | Piece::RideBell | Piece::Crash => 4,
+            Piece::Ride | Piece::RideBell | Piece::Crash | Piece::China | Piece::Splash => 4,
             _ => 5,
         }
     }
@@ -64,6 +66,8 @@ impl Piece {
         Piece::Cowbell,
         Piece::CongaHi,
         Piece::CongaLo,
+        Piece::China,
+        Piece::Splash,
     ];
     pub fn idx(self) -> usize {
         Piece::ALL.iter().position(|p| *p == self).unwrap()
@@ -83,6 +87,8 @@ impl Piece {
             Piece::Crash => 49,
             Piece::TomHigh => 50,
             Piece::Ride => 51,
+            Piece::China => 52,
+            Piece::Splash => 55,
             Piece::RideBell => 53,
             Piece::Tambourine => 54,
             Piece::Cowbell => 56,
@@ -112,6 +118,8 @@ impl Piece {
             Piece::Cowbell => "Cowbell",
             Piece::CongaHi => "Conga high",
             Piece::CongaLo => "Conga low",
+            Piece::China => "China",
+            Piece::Splash => "Splash",
         }
     }
 }
@@ -1241,7 +1249,9 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
         0
     };
     if perf.cymbals.on && perf.hihat.on && every > 0 && bar.is_multiple_of(every) && bar > 0 && fill_from > 0 {
-        b.hit(0, Piece::Crash, (96.0 + rng.pm() * 6.0) * loud_scale);
+        // heavy drummers swap some accents onto a trashy china
+        let cym = if china_style(style) && cv >= 3 && rng.chance(0.4) { Piece::China } else { Piece::Crash };
+        b.hit(0, cym, (96.0 + rng.pm() * 6.0) * loud_scale);
         if perf.kick_snare.on {
             b.hit(0, Piece::Kick, 100.0 * loud_scale);
         }
@@ -1465,10 +1475,15 @@ fn smooth(seed: u64, pos: f32, period: f32) -> f32 {
     a + (b - a) * f
 }
 
+/// Drummers who reach for a china cymbal on big accents.
+fn china_style(style: &Style) -> bool {
+    matches!(style.genre, "Grunge" | "Punk" | "Post-Punk" | "Alternative") || (style.genre == "Rock" && style.big_snare)
+}
+
 /// Which hand a piece needs (None = a foot, or an overdubbed percussion part).
 fn hand(p: Piece) -> Option<u8> {
     Some(match p {
-        Piece::Crash => 0,
+        Piece::Crash | Piece::China | Piece::Splash => 0,
         Piece::Snare | Piece::SideStick => 1,
         Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 2,
         Piece::Ride | Piece::RideBell => 3,
@@ -1489,7 +1504,7 @@ fn two_hands(hits: &mut Vec<(u8, Piece, f32, i16)>) {
     };
     for st in steps {
         // the crash is struck with the hand that was keeping time
-        if hits.iter().any(|h| h.0 == st && h.1 == Piece::Crash) {
+        if hits.iter().any(|h| h.0 == st && matches!(h.1, Piece::Crash | Piece::China | Piece::Splash)) {
             hits.retain(|h| h.0 != st || !matches!(h.1, Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::Ride | Piece::RideBell));
         }
         let mut ranks: Vec<u8> = hits.iter().filter(|h| h.0 == st && h.3 >= 0).filter_map(|h| hand(h.1)).collect();
@@ -1578,8 +1593,13 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                         b.hit(0, Piece::Crash, 112.0 * loud_scale);
                         b.hit(0, Piece::Kick, 112.0 * loud_scale);
                     } else if prev_fill && perf.cymbals.on && rng.chance(0.75) {
-                        // land the fill on a crash like a drummer would
-                        b.hit(0, Piece::Crash, 104.0 * loud_scale);
+                        // land the fill on a crash like a drummer would; in a
+                        // quieter section, sometimes a quick splash instead
+                        if perf.loudness < 0.6 && rng.chance(0.3) {
+                            b.hit(0, Piece::Splash, 96.0 * loud_scale);
+                        } else {
+                            b.hit(0, Piece::Crash, 104.0 * loud_scale);
+                        }
                     }
                 }
             }
@@ -1855,5 +1875,34 @@ mod tests {
         let a: Vec<(u32, u8)> = render_song(st, &secs).iter().map(|e| (e.tick, e.vel)).collect();
         let b: Vec<(u32, u8)> = render_song(st, &secs).iter().map(|e| (e.tick, e.vel)).collect();
         assert_eq!(a, b);
+    }
+
+    /// Chinas only from the heavy drummers; splashes only land fills in quieter sections.
+    #[test]
+    fn china_and_splash() {
+        let mut chinas = 0;
+        let mut splashes = 0;
+        for st in STYLES {
+            for loud in [0.3, 0.95] {
+                let secs = song(st, Meter::Four, |p| {
+                    p.loudness = loud;
+                    p.fills = 0.9;
+                    p.cymbals.on = true;
+                    p.cymbals.var = 4;
+                });
+                for e in render_song(st, &secs) {
+                    match e.piece {
+                        Piece::China => {
+                            assert!(china_style(st), "{} played a china", st.drummer);
+                            chinas += 1;
+                        }
+                        Piece::Splash => splashes += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(chinas > 0, "no drummer ever played the china");
+        assert!(splashes > 0, "no drummer ever played the splash");
     }
 }
