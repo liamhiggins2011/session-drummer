@@ -121,6 +121,9 @@ pub struct Ev {
     pub tick: u32,
     pub piece: Piece,
     pub vel: u8,
+    /// The song section this hit belongs to. A downbeat played a hair early
+    /// lands before its section's first tick, so the tick alone can't say.
+    pub sec: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -1063,7 +1066,7 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
             } else {
                 feel_pattern(snare, perf.feel, bar, s)
             };
-            if s >= fill_from && s != fill_from {
+            if s > fill_from {
                 if k != b'.' && s % 4 == 0 {
                     b.hit(s, Piece::Kick, 90.0 * loud_scale);
                 }
@@ -1151,13 +1154,21 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
                 was_open = false;
             }
             let hat_open = (perf.hat_open + (loud - 0.6).max(0.0) * 0.8).min(1.0);
+            // The foot on the pedal never holds perfectly still: it eases looser
+            // and tighter over a few beats and sinks a little into the
+            // downbeats, so the hats open and close by degrees, not like a switch.
+            let foot_seed = style.drummer.bytes().fold(0x0f007u64, |h, c| h.wrapping_mul(31).wrapping_add(c as u64));
+            let foot = (hat_open
+                + 0.22 * perf.humanize.max(0.3) * smooth(foot_seed, (bar as usize * n + s) as f32, 7.0)
+                + if s % 4 == 0 { 0.06 * loud } else { 0.0 })
+            .clamp(0.0, 1.0);
             let open_wanted = c == b'o' && rng.chance(0.25 + hat_open * 0.75);
             let washy = loud > 0.8 && hat_open > 0.6 && s % 2 == 0 && rng.chance(0.2 + 0.4 * (loud - 0.8) / 0.2);
             if c == b'H' || c == b'h' {
                 // loose, washy half-open hats; tighten them when the hat slider is closed
-                if hat_open < 0.15 {
+                if foot < 0.15 {
                     b.hit(s, Piece::HatClosed, v);
-                } else if hat_open > 0.85 && c == b'H' && rng.chance(0.3) {
+                } else if foot > 0.85 && c == b'H' && rng.chance(0.3) {
                     b.hit(s, Piece::HatOpen, v);
                 } else {
                     b.hit(s, Piece::HatHalf, v);
@@ -1167,8 +1178,9 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
             } else if open_wanted || washy {
                 b.hit(s, Piece::HatOpen, v);
                 was_open = !washy;
-            } else if c == b'o' {
-                b.hit(s, Piece::HatClosed, v);
+            } else if foot > 0.55 && rng.chance((foot - 0.55) * 1.6) {
+                // the foot has eased off: a looser, sizzling stroke
+                b.hit(s, Piece::HatHalf, v * 0.95);
             } else {
                 b.hit(s, Piece::HatClosed, v);
             }
@@ -1228,7 +1240,7 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
     } else {
         0
     };
-    if perf.cymbals.on && perf.hihat.on && every > 0 && bar % every == 0 && bar > 0 && fill_from > 0 {
+    if perf.cymbals.on && perf.hihat.on && every > 0 && bar.is_multiple_of(every) && bar > 0 && fill_from > 0 {
         b.hit(0, Piece::Crash, (96.0 + rng.pm() * 6.0) * loud_scale);
         if perf.kick_snare.on {
             b.hit(0, Piece::Kick, 100.0 * loud_scale);
@@ -1416,7 +1428,7 @@ fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize
             }
         }
     }
-    if perf.hihat.on && from > 0 && from % g == 0 {
+    if perf.hihat.on && from > 0 && from.is_multiple_of(g) {
         b.hit(from, Piece::HatPedal, 50.0);
     }
 }
@@ -1492,6 +1504,13 @@ fn two_hands(hits: &mut Vec<(u8, Piece, f32, i16)>) {
 
 /// Render the whole song (all sections) into time-sorted notes.
 pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
+    render_song_at(style, sections, style.tempo)
+}
+
+/// The performance at the tempo it will actually be played at (flams are a
+/// fixed width in time, so their width in ticks depends on the tempo).
+pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev> {
+    let tempo = tempo.clamp(30.0, 300.0);
     let mut evs = Vec::new();
     let mut start = 0u32;
     // the drummer's identity seeds their personal pocket and drift
@@ -1571,7 +1590,7 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
             for (step, piece, vel, off) in hits {
                 let s = step as u32;
                 // grace notes sit a fixed ~28 ms ahead whatever the tempo
-                let off = if off < 0 { off as f32 * style.tempo / 116.0 } else { off as f32 };
+                let off = if off < 0 { off as f32 * tempo / 116.0 } else { off as f32 };
                 let mut t = (bar_tick + s * STEP) as f32 + off;
                 // 6/8 already lilts in threes; swing only straight meters
                 let swung = meter != Meter::SixEight && if style.swing16 { s % 2 == 1 } else { s % 4 == 2 };
@@ -1584,7 +1603,7 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 let feel0 = perf.humanize.max(0.15);
                 t += match style.genre {
                     "Grunge" => {
-                        if matches!(piece, Piece::Snare) && s % 4 == 0 { 9.0 } else { 3.0 }
+                        if matches!(piece, Piece::Snare) && s.is_multiple_of(4) { 9.0 } else { 3.0 }
                     }
                     "Punk" => -5.0,
                     _ => (perf.loudness - 0.5) * 8.0,
@@ -1593,7 +1612,7 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 // sits a touch behind, and nothing lands exactly on the grid.
                 let feel = perf.humanize.max(0.15);
                 t += match piece {
-                    Piece::Snare | Piece::Clap | Piece::SideStick if s % 4 == 0 => 5.0 * feel,
+                    Piece::Snare | Piece::Clap | Piece::SideStick if s.is_multiple_of(4) => 5.0 * feel,
                     Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::Ride => -2.5 * feel,
                     Piece::Kick => 1.0 * feel,
                     _ => 0.0,
@@ -1617,15 +1636,15 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                     // with the overall touch rising and falling over a few bars
                     v *= 1.0 + 0.05 * dynr * hash_pm(who ^ 7, (s % 4) as i64);
                     v *= 1.0 + 0.08 * dynr * smooth(who ^ 0x33, gpos, 24.0);
-                    if s % 4 != 0 && s % 2 == 0 {
+                    if !s.is_multiple_of(4) && s.is_multiple_of(2) {
                         v *= 0.84;
                     } else if s % 2 == 1 {
                         v *= 0.7; // the "e" and "a" are lighter taps between the strokes
                     }
                 }
-                if piece == Piece::Kick && s as usize % g != 0 {
+                if piece == Piece::Kick && !(s as usize).is_multiple_of(g) {
                     // syncopated kicks are lighter than the ones on the beat
-                    v *= if s % 2 == 0 { 0.92 } else { 0.84 };
+                    v *= if s.is_multiple_of(2) { 0.92 } else { 0.84 };
                 }
                 if matches!(piece, Piece::Snare | Piece::SideStick) && meter.backbeats().contains(&(s as usize)) && vel > 60.0 {
                     // most drummers lean a little harder on one of the backbeats
@@ -1634,7 +1653,7 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                 if s == 0 && bar % 4 == 0 {
                     v *= 1.06;
                 }
-                if meter == Meter::SixEight && matches!(piece, Piece::HatClosed | Piece::HatHalf | Piece::Ride) && s % 6 != 0 {
+                if meter == Meter::SixEight && matches!(piece, Piece::HatClosed | Piece::HatHalf | Piece::Ride) && !s.is_multiple_of(6) {
                     v *= 0.86; // lean on the two big pulses of the bar
                 }
                 let half = (n / 2) as u32;
@@ -1653,6 +1672,7 @@ pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
                     tick: t.max(0.0) as u32,
                     piece,
                     vel: v.clamp(1.0, 127.0) as u8,
+                    sec: si as u16,
                 });
             }
         }
@@ -1691,6 +1711,21 @@ pub fn locate(sections: &[Section], tick: u32) -> (usize, u32, u32, Meter) {
         start = end;
     }
     (0, 0, 0, Meter::Four)
+}
+
+/// One section's hits on their own, for looping it or saving it as a clip.
+/// Hits played a hair early or late (humanized past the section's edges) are
+/// pulled just inside it, so a looped verse keeps its own downbeat and never
+/// plays the chorus's early crash at its end.
+pub fn section_events(evs: &[Ev], sections: &[Section], i: usize) -> Vec<Ev> {
+    let (a, b) = section_range(sections, i);
+    let mut out: Vec<Ev> = evs
+        .iter()
+        .filter(|e| e.sec as usize == i)
+        .map(|e| Ev { tick: e.tick.clamp(a, b.saturating_sub(1).max(a)), ..*e })
+        .collect();
+    out.sort_by_key(|e| e.tick);
+    out
 }
 
 /// Time-signature changes inside `range`, relative to its start (for MIDI files).
@@ -1792,6 +1827,24 @@ mod tests {
         assert_eq!((i, bar, start, m), (2, 1, a + 12 * STEP, Meter::SixEight));
         let ch = meter_changes(&secs, (0, song_ticks(&secs)));
         assert_eq!(ch.iter().map(|c| c.1).collect::<Vec<_>>(), vec![Meter::Four, Meter::Three, Meter::SixEight, Meter::Four]);
+    }
+
+    /// A section on its own keeps every one of its hits (including a downbeat
+    /// played early) and none of the next section's.
+    #[test]
+    fn section_loop_keeps_its_own_downbeat() {
+        for st in STYLES {
+            let secs = song(st, Meter::Four, |p| p.cymbals.on = true);
+            let evs = render_song(st, &secs);
+            for i in 0..secs.len() {
+                let (a, b) = section_range(&secs, i);
+                let own = evs.iter().filter(|e| e.sec as usize == i).count();
+                let clip = section_events(&evs, &secs, i);
+                assert_eq!(clip.len(), own, "{} section {i}", st.drummer);
+                assert!(clip.iter().all(|e| e.tick >= a && e.tick < b && e.sec as usize == i));
+                assert!(clip.iter().any(|e| e.tick < a + STEP / 2), "{} section {i}: no downbeat", st.drummer);
+            }
+        }
     }
 
     /// Same settings give the same performance (DAW projects reload identically).

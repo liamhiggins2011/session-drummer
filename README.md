@@ -24,6 +24,10 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 
 **As a plug-in.** Load "Session Drummer" on an instrument or MIDI track. It follows the host's tempo and play position, plays audio, and sends General MIDI drum notes on channel 10, so you can also drive any other drum plug-in with it. Some hosts only accept effects; for those, use "Session Drummer FX", which adds the drums on top of the track's audio.
 
+- **Separate outputs.** Outputs 1–2 carry the full mix. The kick, snare, toms, hi-hat, cymbals and percussion each also come out dry on their own stereo pair (outputs 3–14), so you can process and mix them separately in your DAW.
+- **Automation.** Output level and the level of each drum group can be automated from the host.
+- **Resizing.** Drag the bottom-right corner of the plug-in window to resize it.
+
 **As MIDI files.** Save one section or the whole song as a `.mid` file and drag it onto a track. This works in every DAW, Pro Tools and Logic included.
 
 **Standalone (Windows and Linux).** Jam with it on its own, or on Linux use its live MIDI port ("Session Drummer Out") to feed another program.

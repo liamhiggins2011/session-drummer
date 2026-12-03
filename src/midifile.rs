@@ -22,11 +22,16 @@ pub fn write(events: &[Ev], range: (u32, u32), tempo: f32, name: &str, meters: &
         let (num, den) = m.midi();
         msgs.push((t, 0, vec![0xFF, 0x58, 0x04, num, den, if m == Meter::SixEight { 36 } else { 24 }, 8]));
     }
-    for e in events.iter().filter(|e| e.tick >= range.0 && e.tick < range.1) {
+    let inside: Vec<&Ev> = events.iter().filter(|e| e.tick >= range.0 && e.tick < range.1).collect();
+    for (i, e) in inside.iter().enumerate() {
         let t = e.tick - range.0;
         let n = e.piece.note();
+        // end each note before the next hit on the same drum (flams, rolls), so
+        // notes never overlap: DAWs merge or drop overlapping same-pitch notes
+        let next = inside[i + 1..].iter().find(|o| o.piece.note() == n).map(|o| o.tick - range.0);
+        let off = next.map_or(t + PPQ / 8, |nx| (t + PPQ / 8).min(nx.max(t + 1)));
         msgs.push((t, 2, vec![0x99, n, e.vel]));
-        msgs.push((t + PPQ / 8, 1, vec![0x89, n, 0]));
+        msgs.push((off, 1, vec![0x89, n, 0]));
     }
     msgs.sort_by_key(|m| (m.0, m.1));
 
@@ -62,4 +67,33 @@ pub fn write(events: &[Ev], range: (u32, u32), tempo: f32, name: &str, meters: &
     out.extend_from_slice(&(trk.len() as u32).to_be_bytes());
     out.extend_from_slice(&trk);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::groove::Piece;
+
+    /// A flam (grace note just before the main stroke) gives two separate notes.
+    #[test]
+    fn same_drum_notes_never_overlap() {
+        let ev = |tick, vel| Ev { tick, piece: Piece::Snare, vel, sec: 0 };
+        let evs = [ev(974, 40), ev(1000, 110), ev(1030, 90)];
+        let bytes = write(&evs, (0, 1920), 120.0, "t", &[(0, Meter::Four)]);
+        // walk the track, tracking which notes are held
+        let mut i = 22;
+        let mut held = 0i32;
+        let mut ons = 0;
+        while i < bytes.len() {
+            while bytes[i] & 0x80 != 0 { i += 1; }
+            i += 1;
+            match bytes[i] {
+                0x99 => { held += 1; ons += 1; assert!(held <= 1, "overlap"); i += 3; }
+                0x89 => { held -= 1; i += 3; }
+                0xFF => { let len = bytes[i + 2] as usize; i += 3 + len; }
+                _ => panic!("unexpected byte {:x}", bytes[i]),
+            }
+        }
+        assert_eq!((ons, held), (3, 0));
+    }
 }

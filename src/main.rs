@@ -18,6 +18,68 @@ use ui::{default_song, style, App};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The standalone window: the drummer plus remembering the song between launches.
+struct Window {
+    app: App,
+    /// The song as last written to disk, and when we last looked for changes.
+    saved: String,
+    checked: std::time::Instant,
+}
+
+/// Where the standalone app keeps the song you were working on.
+fn session_file() -> Option<std::path::PathBuf> {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok()?;
+    Some(std::path::Path::new(&home).join(".config").join("session-drummer").join("session.json"))
+}
+
+impl Window {
+    fn new(mut app: App) -> Window {
+        let mut saved = String::new();
+        if app.shot.is_none()
+            && let Some(json) = session_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+                match serde_json::from_str::<ui::Saved>(&json) {
+                    Ok(s) => {
+                        app.restore(&s);
+                        saved = json;
+                    }
+                    Err(e) => eprintln!("couldn't read the last session, starting fresh: {e}"),
+                }
+            }
+        Window { app, saved, checked: std::time::Instant::now() }
+    }
+
+    /// Write the song to disk when it changed (checked about once a second).
+    fn autosave(&mut self, force: bool) {
+        if self.app.shot.is_some() || (!force && self.checked.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.checked = std::time::Instant::now();
+        let Ok(json) = serde_json::to_string(&self.app.save()) else { return };
+        if json == self.saved {
+            return;
+        }
+        if let Some(f) = session_file() {
+            let _ = std::fs::create_dir_all(f.parent().unwrap());
+            // write then rename, so a crash mid-write can't leave half a file
+            let tmp = f.with_extension("json.tmp");
+            if std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, &f)).is_ok() {
+                self.saved = json;
+            }
+        }
+    }
+}
+
+impl eframe::App for Window {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.app.update(ctx, frame);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.autosave(true);
+        } else {
+            self.autosave(false);
+        }
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.draw(ctx);
@@ -197,7 +259,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             style(&cc.egui_ctx);
-            Ok(Box::new(App::new(Engine::new(audio), shot)))
+            Ok(Box::new(Window::new(App::new(Engine::new(audio), shot))))
         }),
     )
 }

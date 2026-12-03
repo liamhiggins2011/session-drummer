@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Looping a section lost its first downbeat.** Hits played a hair early on
+  a section's first beat fell just before the loop and were skipped every time
+  round, while the *next* section's early crash played at the end of the loop.
+  This affected about three in four sections. Looped sections and "Save
+  section as MIDI" now contain exactly that section's hits.
+- Flams are now sized for the tempo you're actually playing at, not the
+  drummer's suggested tempo.
+- Exported MIDI no longer has overlapping notes on the same drum (flam grace
+  notes and rolls), which some DAWs merge or drop on import.
+- Pressing Space after clicking a button no longer also "clicks" that button
+  again (e.g. Remove another section).
+- The "+ Add section" button showed an empty box instead of a plus sign.
+
+### Sound
+- Every snare and tom hit lands in a slightly different spot: its tone shifts
+  between darker (centre) and brighter (edge), with a hint of pitch and level
+  change, and hard backbeats drift toward the rim.
+- The snare wires buzz quietly when the kick and toms are hit (synth kit and
+  close-miked sample folders; the built-in kit's overhead recordings already
+  have it).
+- The hi-hat foot moves: it eases looser and tighter over a few beats, so the
+  hats sizzle open and close by degrees instead of switching between
+  closed and half-open.
+
+### Plug-in
+- Separate outputs: the full mix on 1–2, then kick, snare, toms, hi-hat,
+  cymbals and percussion dry on their own stereo pairs (checked in REAPER).
+- Output and per-drum levels can be automated from the DAW.
+- The plug-in window can be resized from its bottom-right corner.
+
+### New
+- The standalone app remembers your song, drummer, tempo, kit and mixer
+  between launches.
+- Undo / redo for song edits (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, plus buttons
+  above the timeline).
+
 ## 0.2.0 — 2026-12-01
 
 A feel-and-sound release, driven by a blunt review (MIDI analysis plus a blind

@@ -28,8 +28,11 @@ pub struct App {
     style: usize,
     genre: usize,
     pub sections: Vec<Section>,
-    rendered_for: Option<(usize, Vec<Section>)>,
+    rendered_for: Option<(usize, Vec<Section>, u32)>,
     pub events: Arc<Vec<Ev>>,
+    /// What the player loops: the whole song, or one section's hits on their own.
+    play_events: Arc<Vec<Ev>>,
+    play_for: Option<(usize, LoopMode, usize)>,
     sel: usize,
     pub tempo: f32,
     loop_mode: LoopMode,
@@ -42,7 +45,13 @@ pub struct App {
     pub frames: u32,
     pub shot_sent: bool,
     mixer_view: bool,
+    /// Undo / redo of song edits (the section list as it was before each change).
+    undo: Vec<Vec<Section>>,
+    redo: Vec<Vec<Section>>,
+    committed: Vec<Section>,
 }
+
+const UNDO_DEPTH: usize = 200;
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Saved {
@@ -119,6 +128,8 @@ impl App {
             sections,
             rendered_for: None,
             events: Arc::new(Vec::new()),
+            play_events: Arc::new(Vec::new()),
+            play_for: None,
             sel: 1,
             tempo: STYLES[style].tempo,
             loop_mode: LoopMode::Section,
@@ -131,6 +142,9 @@ impl App {
             frames: 0,
             shot_sent: false,
             mixer_view: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            committed: Vec::new(),
         };
         // screenshots of the mixer page (`SESSION_DRUMMER_VIEW=mixer --screenshot …`)
         app.mixer_view = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "mixer").unwrap_or(false);
@@ -140,6 +154,7 @@ impl App {
             app.loop_mode = LoopMode::Song;
             app.engine.shared.lock().unwrap().loop_on = false;
         }
+        app.committed = app.sections.clone();
         app.sync();
         // the folder the user chose last time, otherwise the kit built into the program
         app.load_samples(samples::find_default());
@@ -177,6 +192,9 @@ impl App {
             self.genre = GENRES.iter().position(|g| *g == STYLES[i].genre).unwrap_or(0);
         }
         self.sections = s.sections.clone();
+        self.committed = self.sections.clone();
+        self.undo.clear();
+        self.redo.clear();
         self.sel = s.sel.min(self.sections.len() - 1);
         self.tempo = s.tempo;
         self.loop_mode = s.loop_mode;
@@ -253,11 +271,10 @@ impl App {
                     let what = folder.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "the built-in kit".into());
                     *status.lock().unwrap() = format!("Couldn't use {what}: {e}");
                     // a broken folder: fall back to the kit that always works
-                    if folder.is_some() {
-                        if let Ok(kit) = samples::builtin() {
+                    if folder.is_some()
+                        && let Ok(kit) = samples::builtin() {
                             shared.lock().unwrap().samples = Some(kit);
                         }
-                    }
                 }
             }
         });
@@ -276,18 +293,28 @@ impl App {
 
     /// Re-render notes when anything changed, and push settings to the engine.
     fn sync(&mut self) {
-        let key = (self.style, self.sections.clone());
+        // flams depend on the tempo; re-render per whole bpm, not every drag pixel
+        let bpm = self.tempo.round() as u32;
+        let key = (self.style, self.sections.clone(), bpm);
         if self.rendered_for.as_ref() != Some(&key) {
-            self.events = Arc::new(render_song(self.st(), &self.sections));
+            self.events = Arc::new(render_song_at(self.st(), &self.sections, bpm as f32));
             self.rendered_for = Some(key);
+        }
+        let play_key = (Arc::as_ptr(&self.events) as usize, self.loop_mode, self.sel);
+        if self.play_for != Some(play_key) {
+            self.play_events = match self.loop_mode {
+                LoopMode::Song => self.events.clone(),
+                LoopMode::Section => Arc::new(section_events(&self.events, &self.sections, self.sel)),
+            };
+            self.play_for = Some(play_key);
         }
         let range = self.range();
         let mut sh = self.engine.shared.lock().unwrap();
         if let (true, Some(t)) = (sh.follow_host, sh.host_tempo) {
             self.tempo = t;
         }
-        if !Arc::ptr_eq(&sh.events, &self.events) {
-            sh.events = self.events.clone();
+        if !Arc::ptr_eq(&sh.events, &self.play_events) {
+            sh.events = self.play_events.clone();
         }
         sh.tempo = self.tempo;
         sh.big = self.st().big_snare;
@@ -297,6 +324,26 @@ impl App {
                 sh.seek = Some(range.0 as f64);
             }
         }
+    }
+
+    fn undo_edit(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.sections, prev));
+            self.after_history();
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.sections, next));
+            self.after_history();
+        }
+    }
+
+    fn after_history(&mut self) {
+        self.committed = self.sections.clone();
+        self.sel = self.sel.min(self.sections.len() - 1);
+        self.status = format!("Undo: {} step(s) · Redo: {}", self.undo.len(), self.redo.len());
     }
 
     fn set_style(&mut self, i: usize) {
@@ -330,7 +377,14 @@ impl App {
         let range = if whole { (0, song_ticks(&self.sections)) } else { section_range(&self.sections, self.sel) };
         let what = if whole { "Song".to_string() } else { self.sections[self.sel].name.clone() };
         let name = format!("{} - {} - {} bpm.mid", self.st().drummer, what, self.tempo.round());
-        let bytes = midifile::write(&self.events, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range));
+        let clip;
+        let evs: &[Ev] = if whole {
+            &self.events
+        } else {
+            clip = section_events(&self.events, &self.sections, self.sel);
+            &clip
+        };
+        let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range));
         let path = if quick {
             let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
             let dir = std::path::Path::new(&home).join("Music").join("Session Drummer");
@@ -348,8 +402,25 @@ impl App {
     }
 
     pub fn draw(&mut self, ctx: &egui::Context) {
-        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            self.toggle_play();
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| self.draw_in(ui));
+    }
+
+    /// The whole window inside `ui` (the plug-in wraps it in a resizable frame).
+    pub fn draw_in(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
+        if !ctx.wants_keyboard_input() {
+            // take the key so a focused button doesn't also get "clicked" by it
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+                self.toggle_play();
+            }
+            let redo = ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+            });
+            if redo {
+                self.redo_edit();
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+                self.undo_edit();
+            }
         }
         let (playing, pos, clock, last_hit, audio_ok, level) = {
             let sh = self.engine.shared.lock().unwrap();
@@ -359,7 +430,7 @@ impl App {
         // ---------- transport ----------
         egui::TopBottomPanel::top("transport")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 10)))
-            .show(ctx, |ui| {
+            .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
                     logo(ui.painter(), r);
@@ -417,32 +488,41 @@ impl App {
         // ---------- song timeline ----------
         egui::TopBottomPanel::top("timeline")
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8)))
-            .show(ctx, |ui| self.timeline(ui, pos, playing));
+            .show_inside(ui, |ui| self.timeline(ui, pos, playing));
 
         // ---------- bottom: getting it into a DAW ----------
         egui::TopBottomPanel::bottom("daw")
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 9)))
-            .show(ctx, |ui| self.daw_bar(ui));
+            .show_inside(ui, |ui| self.daw_bar(ui));
 
         // ---------- library ----------
         egui::SidePanel::left("library")
             .exact_width(290.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
-            .show(ctx, |ui| self.library(ui));
+            .show_inside(ui, |ui| self.library(ui));
 
         // ---------- kit ----------
         egui::SidePanel::right("kit")
             .exact_width(392.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
-            .show(ctx, |ui| self.kit_panel(ui, clock, &last_hit));
+            .show_inside(ui, |ui| self.kit_panel(ui, clock, &last_hit));
 
         // ---------- performance editor ----------
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)))
-            .show(ctx, |ui| self.editor(ui, pos, playing));
+            .show_inside(ui, |ui| self.editor(ui, pos, playing));
 
+        // one undo step per finished gesture, not one per pixel of a drag
+        if self.sections != self.committed && !ctx.input(|i| i.pointer.any_down()) {
+            let before = std::mem::replace(&mut self.committed, self.sections.clone());
+            self.undo.push(before);
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
         self.sync();
         ctx.request_repaint_after(Duration::from_millis(16));
     }
@@ -452,6 +532,13 @@ impl App {
             ui.label(egui::RichText::new("SONG").small().strong().color(DIM));
             ui.label(egui::RichText::new(format!("{} bars", self.sections.iter().map(|s| s.bars).sum::<u32>())).small().color(DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo").small()).on_hover_text("Ctrl+Shift+Z").clicked() {
+                    self.redo_edit();
+                }
+                if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("Undo").small()).on_hover_text("Ctrl+Z").clicked() {
+                    self.undo_edit();
+                }
+                ui.add_space(8.0);
                 if ui.small_button("Remove").clicked() && self.sections.len() > 1 {
                     self.sections.remove(self.sel);
                     self.sel = self.sel.min(self.sections.len() - 1);
@@ -464,7 +551,7 @@ impl App {
                     self.sections.swap(self.sel, self.sel - 1);
                     self.sel -= 1;
                 }
-                if ui.small_button("＋ Add section").clicked() {
+                if ui.small_button("+ Add section").clicked() {
                     let mut s = self.sections[self.sel].clone();
                     s.seed = s.seed.wrapping_mul(31).wrapping_add(7);
                     self.sections.insert(self.sel + 1, s);
@@ -494,17 +581,15 @@ impl App {
             let tc = if selected { Color32::BLACK } else { TEXT };
             p.text(Pos2::new(r.left() + 14.0, r.top() + 10.0), Align2::LEFT_CENTER, &s.name, FontId::proportional(13.0), tc);
             p.text(Pos2::new(r.left() + 14.0, r.top() + 27.0), Align2::LEFT_CENTER, format!("{} bars", s.bars), FontId::proportional(11.0), tc.gamma_multiply(0.8));
-            if resp.clicked() {
-                if let Some(mp) = resp.interact_pointer_pos() {
-                    if r.contains(mp) {
+            if resp.clicked()
+                && let Some(mp) = resp.interact_pointer_pos()
+                    && r.contains(mp) {
                         self.sel = i;
                         if !playing {
                             let (a, _) = section_range(&self.sections, i);
                             self.engine.shared.lock().unwrap().seek = Some(a as f64);
                         }
                     }
-                }
-            }
             x += w;
         }
         let px = rect.left() + rect.width() * pos as f32 / total;
@@ -687,12 +772,11 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(status).small().color(TEXT)).truncate());
             });
             ui.horizontal(|ui| {
-                if ui.button("Choose sample folder…").on_hover_text("Any folder of drum WAV or FLAC files; drums are recognised from the file names").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                if ui.button("Choose sample folder…").on_hover_text("Any folder of drum WAV or FLAC files; drums are recognised from the file names").clicked()
+                    && let Some(f) = rfd::FileDialog::new().pick_folder() {
                         self.load_samples(Some(f));
                         self.engine.shared.lock().unwrap().kit = 0;
                     }
-                }
                 let builtin = loaded.as_deref() == Some(samples::BUILTIN_NAME);
                 if loaded.is_some() && !builtin && ui.button("Use built-in kit").on_hover_text("The real drum kit that comes with Session Drummer").clicked() {
                     self.load_samples(None);
@@ -983,12 +1067,11 @@ fn avatar(p: &egui::Painter, c: Pos2, r: f32, s: &Style) {
 
 fn xy_pad(ui: &mut egui::Ui, size: f32, x: &mut f32, y: &mut f32) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
-    if let Some(mp) = resp.interact_pointer_pos() {
-        if resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on() {
+    if let Some(mp) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on()) {
             *x = ((mp.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
             *y = (1.0 - (mp.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
         }
-    }
     let p = ui.painter_at(rect);
     // warm gradient: brighter toward loud + complex
     let n = 12;
@@ -1172,11 +1255,10 @@ fn draw_kit(p: &egui::Painter, rect: Rect, perf: &Perf, clock: f64, last: &[f64;
         if !d.label.is_empty() {
             p.text(d.c + Vec2::new(0.0, d.r + 9.0), Align2::CENTER_CENTER, d.label, FontId::proportional(11.0), if d.on { TEXT } else { DIM });
         }
-        if let Some(mp) = click {
-            if mp.distance(d.c) <= d.r {
+        if let Some(mp) = click
+            && mp.distance(d.c) <= d.r {
                 hit = Some(d.group);
             }
-        }
     }
     hit
 }

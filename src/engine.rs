@@ -87,7 +87,7 @@ fn start_audio(shared: Arc<Mutex<Shared>>, midi: Sender<MidiMsg>) -> Option<cpal
             None,
         )
     };
-    let stream = match build(config.clone(), player, shared.clone(), midi.clone()) {
+    let stream = match build(config, player, shared.clone(), midi.clone()) {
         Ok(s) => s,
         Err(_) => {
             config.buffer_size = cpal::BufferSize::Default;

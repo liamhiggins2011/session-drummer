@@ -33,6 +33,8 @@ pub struct Shared {
     pub hat_layers: Option<Arc<Vec<crate::samples::Layer>>>,
     /// Mixer: level / pan / mute / solo per kit group (groove::GROUPS).
     pub mix: [crate::synth::Channel; 6],
+    /// Plug-in only: per-group level automated by the host (1 = unchanged).
+    pub trim: [f32; 6],
 }
 
 
@@ -63,6 +65,7 @@ impl Shared {
             hat_mode: crate::samples::HAT_KIT,
             hat_layers: None,
             mix: [crate::synth::Channel::default(); 6],
+            trim: [1.0; 6],
         }
     }
 }
@@ -71,6 +74,10 @@ pub struct Player {
     pub kit: Kit,
     cursor: usize,
     events_ptr: usize,
+    /// When set, `process` also fills `stems`: each kit group (groove::GROUPS)
+    /// dry and in stereo, 12 interleaved channels per frame.
+    pub want_stems: bool,
+    pub stems: Vec<f32>,
 }
 
 /// What the player wants sent out as MIDI, tagged with the frame it happens on.
@@ -83,7 +90,7 @@ pub enum Out {
 
 impl Player {
     pub fn new() -> Player {
-        Player { kit: Kit::new(), cursor: 0, events_ptr: 0 }
+        Player { kit: Kit::new(), cursor: 0, events_ptr: 0, want_stems: false, stems: Vec::new() }
     }
 
     /// Re-find the next event after an outside position change.
@@ -112,6 +119,11 @@ impl Player {
         self.kit.big = sh.big;
         self.kit.hat_mode = sh.hat_mode;
         self.kit.mix = sh.mix;
+        self.kit.trim = sh.trim;
+        if self.want_stems {
+            self.stems.clear();
+            self.stems.resize(frames * 12, 0.0);
+        }
         if self.kit.hat_layers.as_ref().map(Arc::as_ptr) != sh.hat_layers.as_ref().map(Arc::as_ptr) {
             self.kit.hat_layers = sh.hat_layers.clone();
         }
@@ -141,6 +153,12 @@ impl Player {
             let (l, r) = self.kit.next(sr, sh.era);
             let g = sh.volume * 0.55;
             let (l, r) = ((l * g).tanh(), (r * g).tanh());
+            if self.want_stems {
+                for (k, (a, b)) in self.kit.stems.iter().enumerate() {
+                    self.stems[f * 12 + k * 2] = (a * g).tanh();
+                    self.stems[f * 12 + k * 2 + 1] = (b * g).tanh();
+                }
+            }
             peak = peak.max(l.abs()).max(r.abs());
             let base = f * channels;
             if channels >= 2 {
