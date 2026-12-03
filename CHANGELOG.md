@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-03
 
 ### Fixed
 - **Looping a section lost its first downbeat.** Hits played a hair early on
