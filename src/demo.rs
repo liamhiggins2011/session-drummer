@@ -75,7 +75,7 @@ pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
             wav.write_sample((r * 0.9).clamp(-1.0, 1.0).mul_add(32767.0, 0.0) as i16).ok();
         }
         wav.finalize().map_err(|e| e.to_string())?;
-        let mid = crate::midifile::write(&evs, (0, end), st.tempo, st.drummer, &meter_changes(&sections, (0, end)));
+        let mid = crate::midifile::write(&evs, (0, end), st.tempo, st.drummer, &meter_changes(&sections, (0, end)), &crate::groove::gm_map());
         std::fs::write(dir.join(format!("{}.mid", st.drummer)), mid).ok();
         println!("{} ({}): {} notes", st.drummer, st.genre, evs.len());
     }

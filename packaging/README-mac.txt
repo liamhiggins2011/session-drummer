@@ -17,9 +17,12 @@ LOGIC PRO / GARAGEBAND
                     strip to add a fader for each.
 - Press play. The drummer follows Logic's tempo and playhead.
 - Double-click the plug-in slot to open the drummer window.
-- Want Logic's own drum kits instead? "Save section as MIDI..." / "Save whole song
-  as MIDI..." write a .mid file - drag it onto a Drum Kit Designer or Drum Machine
-  Designer track. (Logic doesn't take live MIDI out of a plug-in.)
+- Prefer a MIDI file? "Save section as MIDI..." / "Save whole song as MIDI..."
+  write a .mid file - drag it onto a Drum Kit Designer or Drum Machine Designer track.
+- Or use Logic's own drums, live: put Drum Kit Designer (or any drum instrument) in
+  the Instrument slot, then click the MIDI FX slot above it > Audio Units >
+  Session Drummer > Session Drummer MIDI. It sends only notes, no sound. Like any
+  MIDI FX, Logic can record the notes it sends into a region on that track.
 - "Session Drummer FX" is under Audio FX > Audio Units > Session Drummer: it plays
   the drums on top of whatever audio track you put it on.
 - Not in the list? Logic Pro > Settings > Plug-in Manager, select Session Drummer,

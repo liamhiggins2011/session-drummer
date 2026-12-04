@@ -53,6 +53,8 @@ const INSTRUMENT_LAYOUTS: &[AudioIOLayout] = &[
     AudioIOLayout { main_input_channels: None, main_output_channels: NonZeroU32::new(2), aux_output_ports: STEMS, names: STEM_NAMES, ..AudioIOLayout::const_default() },
     AudioIOLayout { main_input_channels: NonZeroU32::new(2), main_output_channels: NonZeroU32::new(2), aux_output_ports: STEMS, names: STEM_NAMES, ..AudioIOLayout::const_default() },
 ];
+/// The MIDI-only version has no audio at all (like a MIDI FX slot plug-in).
+const MIDI_LAYOUTS: &[AudioIOLayout] = &[AudioIOLayout::const_default()];
 const FX_LAYOUTS: &[AudioIOLayout] = &[
     AudioIOLayout { main_input_channels: NonZeroU32::new(2), main_output_channels: NonZeroU32::new(2), ..AudioIOLayout::const_default() },
     AudioIOLayout { main_input_channels: NonZeroU32::new(1), main_output_channels: NonZeroU32::new(1), ..AudioIOLayout::const_default() },
@@ -122,9 +124,16 @@ fn bar_ticks(t: &Transport) -> f64 {
     num * 4.0 / den * PPQ as f64
 }
 
-/// `FX = false`: instrument. `FX = true`: the same drummer as an audio effect, for hosts
-/// that only take effects (like Pro Wave); its drums are mixed on top of the track's audio.
-struct SessionDrummer<const FX: bool> {
+/// Which of the three plug-ins in the bundle.
+const INSTRUMENT: u8 = 0;
+/// The same drummer as an audio effect, for hosts that only take effects (like Pro
+/// Wave); its drums are mixed on top of the track's audio.
+const AUDIO_FX: u8 = 1;
+/// MIDI FX / note effect: no sound, only notes for the instrument after it (Logic's
+/// MIDI FX slot, Bitwig/REAPER note FX). Other notes on the track pass through.
+const MIDI_FX: u8 = 2;
+
+struct SessionDrummer<const KIND: u8> {
     params: Arc<DrummerParams>,
     shared: Arc<Mutex<Shared>>,
     app: Arc<Mutex<Option<ui::App>>>,
@@ -138,9 +147,11 @@ struct SessionDrummer<const FX: bool> {
     gate: u32,
     host_was_playing: bool,
     was_playing: bool,
+    /// MIDI FX: notes to send this block (passed-through and the drummer's), by time.
+    events: Vec<NoteEvent<()>>,
 }
 
-impl<const FX: bool> Default for SessionDrummer<FX> {
+impl<const KIND: u8> Default for SessionDrummer<KIND> {
     fn default() -> Self {
         Self {
             params: Arc::new(DrummerParams::new()),
@@ -156,11 +167,14 @@ impl<const FX: bool> Default for SessionDrummer<FX> {
             gate: 4320,
             host_was_playing: false,
             was_playing: false,
+            events: Vec::with_capacity(512),
         }
     }
 }
 
-impl<const FX: bool> SessionDrummer<FX> {
+impl<const KIND: u8> SessionDrummer<KIND> {
+    const FX: bool = KIND == AUDIO_FX;
+
     /// Follow the host's play state, tempo and song position.
     fn follow_host(&mut self, sh: &mut Shared, t: &Transport) {
         if !sh.follow_host {
@@ -280,18 +294,35 @@ impl<const FX: bool> SessionDrummer<FX> {
     }
 }
 
-impl<const FX: bool> Plugin for SessionDrummer<FX> {
-    const NAME: &'static str = if FX { "Session Drummer FX" } else { "Session Drummer" };
+impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
+    const NAME: &'static str = match KIND {
+        AUDIO_FX => "Session Drummer FX",
+        MIDI_FX => "Session Drummer MIDI",
+        _ => "Session Drummer",
+    };
     const VENDOR: &'static str = "Session Drummer";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
-    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = if FX { FX_LAYOUTS } else { INSTRUMENT_LAYOUTS };
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = match KIND {
+        AUDIO_FX => FX_LAYOUTS,
+        MIDI_FX => MIDI_LAYOUTS,
+        _ => INSTRUMENT_LAYOUTS,
+    };
 
     // notes C0–B0 on the instrument's track pick a section (see player::CUE_LOW)
-    const MIDI_INPUT: MidiConfig = if FX { MidiConfig::None } else { MidiConfig::Basic };
-    const MIDI_OUTPUT: MidiConfig = if FX { MidiConfig::None } else { MidiConfig::Basic };
+    // (the MIDI FX also takes and passes on CCs: mod wheel, sustain... for the instrument after it)
+    const MIDI_INPUT: MidiConfig = match KIND {
+        AUDIO_FX => MidiConfig::None,
+        MIDI_FX => MidiConfig::MidiCCs,
+        _ => MidiConfig::Basic,
+    };
+    const MIDI_OUTPUT: MidiConfig = match KIND {
+        AUDIO_FX => MidiConfig::None,
+        MIDI_FX => MidiConfig::MidiCCs,
+        _ => MidiConfig::Basic,
+    };
 
     type SysExMessage = ();
     type BackgroundTask = ();
@@ -370,13 +401,19 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
         if self.scratch.len() < frames * 2 {
             self.scratch.resize(frames * 2, 0.0);
         }
-        // the last section note in this block wins
+        // the last section note in this block wins; as a MIDI FX everything
+        // else on the track (a keyboard part, CCs) goes on to the instrument
         let mut cue = None;
+        self.events.clear();
         while let Some(ev) = context.next_event() {
+            let is_cue = matches!(ev, NoteEvent::NoteOn { note, .. } | NoteEvent::NoteOff { note, .. } if (CUE_LOW..=CUE_HIGH).contains(&note));
             if let NoteEvent::NoteOn { timing, note, .. } = ev
-                && (CUE_LOW..=CUE_HIGH).contains(&note)
+                && is_cue
             {
                 cue = Some((timing, note));
+            }
+            if KIND == MIDI_FX && !is_cue {
+                self.events.push(ev);
             }
         }
         let transport = context.transport().clone();
@@ -390,7 +427,12 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
             for (t, p) in sh.trim.iter_mut().zip(self.params.levels()) {
                 *t = p.smoothed.next_step(frames as u32);
             }
-            self.player.want_stems = !FX && aux.outputs.len() >= 6;
+            if KIND == MIDI_FX {
+                // notes only: no drum sound to render, MIDI always on
+                sh.sound_on = false;
+                sh.midi_on = true;
+            }
+            self.player.want_stems = KIND == INSTRUMENT && aux.outputs.len() >= 6;
             self.hits.clear();
             let hits = &mut self.hits;
             self.player.process(&mut sh, self.sr, &mut self.scratch[..frames * 2], 2, &mut |f, o| hits.push((f as u32, o)));
@@ -400,13 +442,18 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
             self.was_playing = sh.playing;
             sh.midi_on
         };
-        self.schedule_midi(frames as u32, midi_on && !FX);
+        self.schedule_midi(frames as u32, midi_on && !Self::FX);
         for &(timing, on, note, vel) in &self.out {
-            if on {
-                context.send_event(NoteEvent::NoteOn { timing, voice_id: None, channel: CH10, note, velocity: vel as f32 / 127.0 });
+            self.events.push(if on {
+                NoteEvent::NoteOn { timing, voice_id: None, channel: CH10, note, velocity: vel as f32 / 127.0 }
             } else {
-                context.send_event(NoteEvent::NoteOff { timing, voice_id: None, channel: CH10, note, velocity: 0.0 });
-            }
+                NoteEvent::NoteOff { timing, voice_id: None, channel: CH10, note, velocity: 0.0 }
+            });
+        }
+        // hosts want output events in time order (stable: offs stay before ons)
+        self.events.sort_by_key(|e| e.timing());
+        for ev in self.events.drain(..) {
+            context.send_event(ev);
         }
         let mut gain = [0f32; 8192];
         let gain = &mut gain[..frames.min(8192)];
@@ -422,7 +469,7 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
                 let d = if ch_mono { 0.5 * (self.scratch[i * 2] + self.scratch[i * 2 + 1]) } else { self.scratch[i * 2 + side] };
                 let d = d * gain_at(i);
                 // the effect version keeps the track's own audio and adds the drums on top
-                *s = if FX { *s + d } else { d };
+                *s = if Self::FX { *s + d } else { d };
             }
         }
         if self.player.want_stems {
@@ -439,23 +486,38 @@ impl<const FX: bool> Plugin for SessionDrummer<FX> {
     }
 }
 
-impl<const FX: bool> ClapPlugin for SessionDrummer<FX> {
-    const CLAP_ID: &'static str = if FX { "com.hirephaze.session-drummer-fx" } else { "com.hirephaze.session-drummer" };
+impl<const KIND: u8> ClapPlugin for SessionDrummer<KIND> {
+    const CLAP_ID: &'static str = match KIND {
+        AUDIO_FX => "com.hirephaze.session-drummer-fx",
+        MIDI_FX => "com.hirephaze.session-drummer-midi",
+        _ => "com.hirephaze.session-drummer",
+    };
     const CLAP_DESCRIPTION: Option<&'static str> = Some("A virtual session drummer that follows your song");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
-    const CLAP_FEATURES: &'static [ClapFeature] = if FX {
-        &[ClapFeature::AudioEffect, ClapFeature::Drum, ClapFeature::Stereo, ClapFeature::Mono]
-    } else {
-        &[ClapFeature::Instrument, ClapFeature::Drum, ClapFeature::NoteEffect, ClapFeature::Stereo]
+    // the first feature decides the Audio Unit type: instrument = aumu,
+    // audio-effect = aufx, note-effect = aumi (Logic's MIDI FX slot)
+    const CLAP_FEATURES: &'static [ClapFeature] = match KIND {
+        AUDIO_FX => &[ClapFeature::AudioEffect, ClapFeature::Drum, ClapFeature::Stereo, ClapFeature::Mono],
+        MIDI_FX => &[ClapFeature::NoteEffect, ClapFeature::Drum, ClapFeature::Utility],
+        _ => &[ClapFeature::Instrument, ClapFeature::Drum, ClapFeature::NoteEffect, ClapFeature::Stereo],
     };
 }
 
-impl<const FX: bool> Vst3Plugin for SessionDrummer<FX> {
-    const VST3_CLASS_ID: [u8; 16] = if FX { *b"SessionDrumFX001" } else { *b"SessionDrummer01" };
-    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
-        if FX { &[Vst3SubCategory::Fx, Vst3SubCategory::Stereo] } else { &[Vst3SubCategory::Instrument, Vst3SubCategory::Drum] };
+impl<const KIND: u8> Vst3Plugin for SessionDrummer<KIND> {
+    const VST3_CLASS_ID: [u8; 16] = match KIND {
+        AUDIO_FX => *b"SessionDrumFX001",
+        MIDI_FX => *b"SessionDrumMIDI1",
+        _ => *b"SessionDrummer01",
+    };
+    // a MIDI-only VST3 is an "Instrument|Tools" event processor (as in NIH-plug's
+    // MIDI examples), so hosts offer it on MIDI / instrument tracks
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = match KIND {
+        AUDIO_FX => &[Vst3SubCategory::Fx, Vst3SubCategory::Stereo],
+        MIDI_FX => &[Vst3SubCategory::Instrument, Vst3SubCategory::Tools],
+        _ => &[Vst3SubCategory::Instrument, Vst3SubCategory::Drum],
+    };
 }
 
-nih_export_clap!(SessionDrummer<false>, SessionDrummer<true>);
-nih_export_vst3!(SessionDrummer<false>, SessionDrummer<true>);
+nih_export_clap!(SessionDrummer<INSTRUMENT>, SessionDrummer<AUDIO_FX>, SessionDrummer<MIDI_FX>);
+nih_export_vst3!(SessionDrummer<INSTRUMENT>, SessionDrummer<AUDIO_FX>, SessionDrummer<MIDI_FX>);

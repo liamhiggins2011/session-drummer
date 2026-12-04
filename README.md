@@ -13,6 +13,7 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 - 19 drummers across 14 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets.
 - An XY pad for simple to complex and soft to loud, plus knobs for fills and swing.
 - Per-section controls: push/pull, ghost notes, open or closed hi-hat, humanize, bar-to-bar variation and dynamics. There are also per-kit-piece pattern sliders.
+- Edit the beat by hand in the pattern view, like Logic's Drummer: click a cell to go from nothing to a soft hit to a hard hit and back. Step through the bars of a section with ◀ ▶. The drummer still adds the feel, timing and fine dynamics.
 - Song sections (intro, verse, chorus, bridge, outro) with crash on entry, count-in, fills into the next section and stop endings.
 - A built-in kit of 130 hits from the Salamander Drumkit, with velocity layers and alternate takes so repeated hits don't sound identical.
 - A synth kit with a "sound era" picker from the 60s to the 20s that changes tuning, room, gated reverb and tape.
@@ -29,6 +30,8 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 - **Resizing.** Drag the bottom-right corner of the plug-in window to resize it, or pick a smaller "UI size" (bottom right) to fit a laptop screen.
 - **Steer it with MIDI notes.** Put notes on the drummer's own track: C0 plays the first song section, C#0 the second, and so on up to B0. The drummer loops that section from the bar the note starts on until the next section note, much like Drummer regions in Logic. With no notes it plays the song as laid out. (Logic and Ableton call MIDI note 24 "C0"; REAPER calls it C1. The note for each section is shown on the timeline.)
 - **Audio Unit for Logic Pro and GarageBand.** The Mac download includes an AU (instrument and FX), with stereo and multi-output versions.
+- **MIDI FX version.** "Session Drummer MIDI" makes no sound: it only sends the drummer's notes to the instrument after it on the same track. It comes as a Logic MIDI FX (AU MIDI processor), a CLAP note effect (Bitwig, REAPER, Studio One) and a VST3 event plug-in. Put your favourite drum instrument after it. In Logic you can even record its notes straight into the region. Other notes and CCs on the track pass through, and the C0–B0 section notes work as above.
+- **Drum maps.** "Drum map" (bottom bar) sets the note each drum is sent on, for live MIDI and saved MIDI files. It starts on General MIDI, which suits Logic's Drum Kit Designer, Addictive Drums, EZdrummer, Superior Drummer and most others. Save your own maps by name for any other instrument.
 
 **As MIDI files.** Save one section or the whole song as a `.mid` file and drag it onto a track. This works in every DAW, Pro Tools and Logic included.
 

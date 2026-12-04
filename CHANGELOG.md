@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0 — 2026-12-03
+
+### New
+- **Session Drummer MIDI**, a MIDI-only version: no sound, only the
+  drummer's notes for the instrument after it on the same track. It's an AU
+  MIDI processor for Logic's MIDI FX slot, a CLAP note effect and a VST3 event
+  plug-in. Notes and CCs you play pass through; C0–B0 still pick sections.
+- **Edit the pattern by hand.** In the pattern view, click a cell: nothing,
+  then soft, then hard, then nothing. Edited cells are outlined, and "Clear bar
+  edits" / "Clear section edits" undo them (so does Undo). The engine still
+  shapes the timing and fine dynamics.
+- **Bar navigation.** ◀ ▶ step through a section's bars in the pattern view;
+  "Follow" shows the bar that's playing.
+- **Drum maps.** Choose which MIDI note each drum is sent on. Starts on
+  General MIDI; save and reuse your own maps. Live MIDI out and saved MIDI
+  files both use it.
+
+### Fixed
+- **The Hi-hat Closed/Open slider barely did anything** until past halfway,
+  and even then mostly loosened the hats slightly. It now works across its
+  whole range: closed and tight, then more and more half-open, then washy
+  open strokes on the beat.
+- Help icons ("ⓘ") showed as an empty box.
+
 ## 0.3.0 — 2026-12-03
 
 ### Fixed

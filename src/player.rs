@@ -18,6 +18,8 @@ pub struct Shared {
     pub big: bool,
     pub sound_on: bool,
     pub midi_on: bool,
+    /// Which MIDI note each drum is sent on (General MIDI unless changed).
+    pub drum_map: crate::groove::DrumMap,
     pub last_hit: [f64; NPIECE], // seconds of engine time
     pub clock: f64,
     pub seek: Option<f64>,
@@ -76,6 +78,7 @@ impl Shared {
             big: false,
             sound_on: true,
             midi_on: true,
+            drum_map: crate::groove::gm_map(),
             last_hit: [-10.0; NPIECE],
             clock: 0.0,
             seek: None,
@@ -212,7 +215,7 @@ impl Player {
             self.kit.trigger(piece, vel, sh.kit, sh.era);
         }
         if sh.midi_on {
-            emit(frame, Out::Note(piece.note(), vel));
+            emit(frame, Out::Note(sh.drum_map[piece.idx()], vel));
         }
         sh.last_hit[piece.idx()] = sh.clock;
     }
@@ -252,5 +255,24 @@ mod tests {
         assert_eq!(notes, 4, "{hits:?}");
         assert!(sh.playing, "a cue never runs off the end");
         assert!((2000.0..2480.0).contains(&sh.pos));
+    }
+
+    /// Live MIDI out follows the drum map.
+    #[test]
+    fn midi_out_uses_drum_map() {
+        let mut sh = Shared::new();
+        sh.sound_on = false;
+        sh.drum_map[Piece::Kick.idx()] = 35;
+        sh.events = Arc::new(vec![ev(0)]);
+        sh.range = (0, 10_000);
+        sh.tempo = 120.0;
+        sh.playing = true;
+        let mut pl = Player::new();
+        pl.resync(&sh);
+        let mut hits = Vec::new();
+        let mut buf = vec![0.0; 2 * 4800];
+        pl.process(&mut sh, 48_000.0, &mut buf, 2, &mut |_, o| hits.push(o));
+        assert!(hits.iter().any(|o| matches!(o, Out::Note(35, _))), "{hits:?}");
+        assert!(!hits.iter().any(|o| matches!(o, Out::Note(36, _))), "{hits:?}");
     }
 }

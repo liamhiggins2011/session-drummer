@@ -3462,7 +3462,7 @@ dependencies = [
 
 [[package]]
 name = "session-drummer"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "claxon",
  "cpal",
@@ -3478,7 +3478,7 @@ dependencies = [
 
 [[package]]
 name = "session_drummer_plugin"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "claxon",
  "hound",
