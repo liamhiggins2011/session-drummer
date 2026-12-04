@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 — unreleased
+## 0.4.0 — 2026-12-03
 
 ### New
 - **Session Drummer MIDI**, a MIDI-only version: no sound, only the
