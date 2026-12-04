@@ -2,7 +2,7 @@
 
 use crate::engine::{self, Engine, MidiMsg, PortChoice};
 use crate::groove::*;
-use crate::{midifile, samples, synth};
+use crate::{drummap, midifile, samples, synth};
 use crate::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,6 +64,8 @@ pub struct App {
     map_open: bool,
     drum_maps: Vec<DrumMapPreset>,
     map_name: String,
+    /// What the last auto-map did, shown next to its button.
+    map_note: String,
 }
 
 /// Choices for the UI size setting.
@@ -110,6 +112,29 @@ fn store_drum_maps(list: &[DrumMapPreset]) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     std::fs::write(&f, serde_json::to_string_pretty(list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+/// Automatic remapping: read drum plug-in key maps (`note name` per line), match
+/// the names to our drums and save each as a named map. Returns the maps read, the
+/// files that weren't drum kits, and whether saving worked.
+pub fn add_kit_maps(files: &[std::path::PathBuf]) -> (Vec<drummap::AutoMap>, Vec<String>, Result<(), String>) {
+    let mut list = load_drum_maps();
+    let mut maps = Vec::new();
+    let mut skipped = Vec::new();
+    for f in files {
+        let stem = f.file_stem().map(|s| s.to_string_lossy().replace('-', " ")).unwrap_or_default();
+        let parsed = std::fs::read(f).ok().map(|b| String::from_utf8_lossy(&b).into_owned()).and_then(|t| drummap::parse(&t, &stem));
+        let Some(m) = parsed else {
+            skipped.push(f.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+            continue;
+        };
+        list.retain(|p| p.name != m.name);
+        list.push(DrumMapPreset { name: m.name.clone(), notes: m.map.to_vec() });
+        maps.push(m);
+    }
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    let saved = if maps.is_empty() { Ok(()) } else { store_drum_maps(&list) };
+    (maps, skipped, saved)
 }
 
 fn map_from(notes: &[u8]) -> DrumMap {
@@ -255,6 +280,7 @@ impl App {
             map_open: false,
             drum_maps: load_drum_maps(),
             map_name: String::new(),
+            map_note: String::new(),
         };
         // screenshots of the mixer page (`SESSION_DRUMMER_VIEW=mixer --screenshot …`)
         app.mixer_view = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "mixer").unwrap_or(false);
@@ -1270,6 +1296,33 @@ impl App {
         self.drum_maps.iter().find(|p| map_from(&p.notes) == *map).map(|p| p.name.clone()).unwrap_or_else(|| "Custom".into())
     }
 
+    /// Read kit key maps, save each as a named map, and return the first one.
+    fn import_kit_maps(&mut self, files: &[std::path::PathBuf]) -> Option<DrumMap> {
+        let (maps, skipped, saved) = add_kit_maps(files);
+        let added = maps.len();
+        let first = maps.into_iter().next();
+        self.drum_maps = load_drum_maps();
+        let mut note = match (&first, added) {
+            (None, _) => "No drum names found in that file.".to_string(),
+            (Some(m), 1) if m.stand_ins.is_empty() => format!("Mapped to {}: every drum found.", m.name),
+            (Some(m), 1) => format!(
+                "Mapped to {}. Not in this kit, so played on the nearest drum: {}.",
+                m.name,
+                m.stand_ins.iter().map(|p| p.label()).collect::<Vec<_>>().join(", ")
+            ),
+            (Some(m), n) => format!("Added {n} maps; now using {}.", m.name),
+        };
+        if !skipped.is_empty() {
+            note += &format!(" Skipped (no kick or snare): {}.", skipped.join(", "));
+        }
+        if let Err(e) = saved {
+            note += &format!(" Couldn't save the maps: {e}");
+        }
+        self.status = note.clone();
+        self.map_note = note;
+        first.map(|m| m.map)
+    }
+
     /// Edit the note each drum is sent on; save and recall named maps.
     fn drum_map_window(&mut self, ctx: &egui::Context) {
         if !self.map_open {
@@ -1287,8 +1340,8 @@ impl App {
                 ui.label(
                     egui::RichText::new(
                         "The MIDI note each drum is sent on. General MIDI suits Logic's Drum Kit Designer / Drummer, \
-                         Addictive Drums, EZdrummer, Superior Drummer and most drum plug-ins. For anything else, set \
-                         the notes from its manual or key map and save them as a map.",
+                         Addictive Drums, EZdrummer, Superior Drummer and most drum plug-ins. For anything else, use \
+                         Auto-map with the kit's key map file, or set the notes by hand and save them as a map.",
                     )
                     .small()
                     .color(DIM),
@@ -1296,7 +1349,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Map");
-                    egui::ComboBox::from_id_salt("drum-map").width(200.0).selected_text(self.map_label(&map)).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("drum-map").width(240.0).height(420.0).selected_text(self.map_label(&map)).show_ui(ui, |ui| {
                         if ui.selectable_label(map == gm_map(), "General MIDI").clicked() {
                             map = gm_map();
                         }
@@ -1311,6 +1364,25 @@ impl App {
                         map = gm_map();
                     }
                 });
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Auto-map from kit file…")
+                        .on_hover_text(
+                            "Pick your drum plug-in's key map (a .txt with one \"note name\" per line, e.g. \"38 Snare Hit\"). \
+                             Session Drummer reads the names and sends every drum to the right note. Pick several \
+                             files to add them all to the Map list.",
+                        )
+                        .clicked()
+                        && let Some(files) = rfd::FileDialog::new().add_filter("Drum key map", &["txt"]).pick_files()
+                    {
+                        if let Some(m) = self.import_kit_maps(&files) {
+                            map = m;
+                        }
+                    }
+                });
+                if !self.map_note.is_empty() {
+                    ui.label(egui::RichText::new(&self.map_note).small().color(DIM));
+                }
                 ui.add_space(6.0);
                 egui::Grid::new("map-grid").num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
                     for (i, p) in Piece::ALL.iter().enumerate() {

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Automatic MIDI remapping.** "Auto-map from kit file…" in the Drum map
+  window reads a drum plug-in's key map (one `note name` line per note, e.g.
+  `38 Snare Hit`) and works out the note for every drum from the names: plain
+  hits over alternates, chokes, rims and CC lines; tip over edge for hats; toms
+  ordered high to floor. Drums the kit lacks play on the nearest one it has.
+  Several files at once, or `--import-drum-maps` on the command line, add a
+  whole collection to the Map list.
+
 ## 0.4.0 — 2026-12-03
 
 ### New
