@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod demo;
+mod drummap;
 mod engine;
 mod player;
 mod groove;
@@ -173,6 +174,24 @@ fn main() -> eframe::Result<()> {
             std::process::exit(1);
         }
         std::process::exit(0);
+    }
+    // session-drummer --import-drum-maps kit1.txt kit2.txt ...: automatic remapping in bulk
+    if let Some(i) = args.iter().position(|a| a == "--import-drum-maps") {
+        let files: Vec<std::path::PathBuf> = args[i + 1..].iter().map(Into::into).collect();
+        let (maps, skipped, saved) = ui::add_kit_maps(&files);
+        for m in &maps {
+            let stand: Vec<&str> = m.stand_ins.iter().map(|p| p.label()).collect();
+            println!("{}{}", m.name, if stand.is_empty() { String::new() } else { format!("  (stand-ins: {})", stand.join(", ")) });
+        }
+        for f in &skipped {
+            println!("skipped {f}: no kick or snare in it");
+        }
+        if let Err(e) = saved {
+            eprintln!("couldn't save: {e}");
+            std::process::exit(1);
+        }
+        println!("{} drum maps saved", maps.len());
+        return Ok(());
     }
     if args.iter().any(|a| a == "--selftest") {
         for st in STYLES {

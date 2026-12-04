@@ -10,6 +10,8 @@ pub use nih_plug_egui::egui;
 #[path = "../../src/groove.rs"]
 #[allow(dead_code)]
 mod groove;
+#[path = "../../src/drummap.rs"]
+mod drummap;
 #[path = "../../src/midifile.rs"]
 mod midifile;
 #[path = "../../src/player.rs"]
