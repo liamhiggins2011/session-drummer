@@ -638,7 +638,9 @@ impl App {
                     let beat_len = if m == Meter::SixEight { PPQ / 2 } else { PPQ };
                     let beat = ((pos - bstart as f64).max(0.0) / beat_len as f64) as u32 + 1;
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new(format!("{bar:>3}.{beat}")).monospace().size(16.0).color(ACCENT));
+                    ui.label(egui::RichText::new("Bar").color(DIM));
+                    ui.label(egui::RichText::new(format!("{bar}.{beat}")).monospace().size(16.0).color(ACCENT))
+                        .on_hover_text("Song position: bar.beat");
                     let cue = self.engine.shared.lock().unwrap().cue.as_ref().map(|c| c.section);
                     if let Some(s) = cue.and_then(|i| self.sections.get(i)) {
                         ui.label(egui::RichText::new(format!("MIDI → {}", s.name)).strong().color(ACCENT))
@@ -648,7 +650,8 @@ impl App {
                         let mut sh = self.engine.shared.lock().unwrap();
                         meter(ui, level);
                         ui.add(egui::Slider::new(&mut sh.volume, 0.0..=1.5).show_value(false)).on_hover_text("Volume of the built-in kit");
-                        ui.checkbox(&mut sh.sound_on, "Built-in sound");
+                        ui.checkbox(&mut sh.sound_on, "Built-in sound")
+                            .on_hover_text("Play the drums here. Turn off to send only MIDI to another drum plug-in.");
                         let mut kit = sh.kit;
                         egui::ComboBox::from_id_salt("kit").selected_text(synth::KITS[kit]).show_ui(ui, |ui| {
                             for (i, k) in synth::KITS.iter().enumerate() {
@@ -678,19 +681,19 @@ impl App {
             .exact_width(290.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
-            .show_inside(ui, |ui| self.library(ui));
+            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("library-scroll").show(ui, |ui| self.library(ui)));
 
         // ---------- kit ----------
         egui::SidePanel::right("kit")
             .exact_width(392.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
-            .show_inside(ui, |ui| self.kit_panel(ui, clock, &last_hit));
+            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("kit-scroll").show(ui, |ui| self.kit_panel(ui, clock, &last_hit)));
 
         // ---------- performance editor ----------
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)))
-            .show_inside(ui, |ui| self.editor(ui, pos, playing));
+            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("editor-scroll").show(ui, |ui| self.editor(ui, pos, playing)));
 
         // one undo step per finished gesture, not one per pixel of a drag
         if self.sections != self.committed && !ctx.input(|i| i.pointer.any_down()) {
@@ -742,11 +745,11 @@ impl App {
                     self.sections.remove(self.sel);
                     self.sel = self.sel.min(self.sections.len() - 1);
                 }
-                if ui.small_button("▶ Move").clicked() && self.sel + 1 < self.sections.len() {
+                if ui.small_button("Move right ▶").on_hover_text("Move the selected section later in the song").clicked() && self.sel + 1 < self.sections.len() {
                     self.sections.swap(self.sel, self.sel + 1);
                     self.sel += 1;
                 }
-                if ui.small_button("◀ Move").clicked() && self.sel > 0 {
+                if ui.small_button("◀ Move left").on_hover_text("Move the selected section earlier in the song").clicked() && self.sel > 0 {
                     self.sections.swap(self.sel, self.sel - 1);
                     self.sel -= 1;
                 }
@@ -842,7 +845,7 @@ impl App {
             ui.label(egui::RichText::new(s.blurb).color(DIM).size(12.5));
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("Plays best around {} bpm", s.tempo)).small().color(DIM));
-                if ui.small_button("Use").clicked() {
+                if ui.small_button("Set tempo").on_hover_text(format!("Set the song to {} bpm", s.tempo)).clicked() {
                     self.tempo = s.tempo;
                 }
             });
@@ -1033,7 +1036,8 @@ impl App {
         let bar_start = a + bar * bl;
         let n_edits = self.sections[sel].edits.len();
         let bar_edits = self.sections[sel].edits.iter().filter(|e| e.bar == bar).count();
-        ui.horizontal(|ui| {
+        // wraps in a narrow window instead of widening the editor past the screen
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(format!("PATTERN — {}", self.sections[sel].name)).small().strong().color(DIM));
             ui.add_space(6.0);
             if ui.add_enabled(bar > 0, egui::Button::new("◀").small()).on_hover_text("Previous bar").clicked() {
@@ -1054,7 +1058,7 @@ impl App {
             if ui.add_enabled(n_edits > 0, egui::Button::new("Clear section edits").small()).clicked() {
                 self.sections[sel].edits.clear();
             }
-            ui.label(egui::RichText::new(" ? ").small().strong().color(DIM)).on_hover_text(
+            ui.label(egui::RichText::new("How editing works").small().underline().color(DIM)).on_hover_text(
                 "Click a cell: nothing → soft → hard → nothing.\nThe drummer still adds the feel, timing and\nfine dynamics; outlined cells are your edits.",
             );
         });
@@ -1086,7 +1090,7 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(status).small().color(TEXT)).truncate());
             });
             ui.horizontal(|ui| {
-                if ui.button("Choose sample folder…").on_hover_text("Any folder of drum WAV or FLAC files; drums are recognised from the file names").clicked()
+                if ui.button("Choose sample folder…").on_hover_text("A DrumGizmo, Hydrogen or SFZ kit folder, or any folder of drum samples (WAV, FLAC, AIFF, OGG, MP3) named by drum").clicked()
                     && let Some(f) = rfd::FileDialog::new().pick_folder() {
                         self.load_samples(Some(f));
                         self.engine.shared.lock().unwrap().kit = 0;
@@ -1121,14 +1125,14 @@ impl App {
                     }
                 })
                 .response
-                .on_hover_text("Kit's own: the hats in your sample folder. Built-in recording: real closed hats that come with Session Drummer (Salamander Drumkit by Alexander Holm, CC BY-SA 3.0). Synth: the synthesized hat. Your own sample: any WAV or FLAC file.");
+                .on_hover_text("Kit's own: the hats in your sample folder. Built-in recording: real closed hats that come with Session Drummer (Salamander Drumkit by Alexander Holm, CC BY-SA 3.0). Synth: the synthesized hat. Your own sample: any WAV, FLAC, AIFF, OGG or MP3 file.");
                 if ui.small_button("▶").on_hover_text("Hear the closed hi-hat").clicked() {
                     self.engine.shared.lock().unwrap().audition.push((Piece::HatClosed, 100));
                 }
             });
             if pick != mode {
                 if pick == samples::HAT_CUSTOM {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac"]).pick_file() {
+                    if let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "aif", "aiff", "ogg", "mp3"]).pick_file() {
                         self.set_hat(pick, Some(f));
                     }
                 } else {
@@ -1547,18 +1551,11 @@ fn meter(ui: &mut egui::Ui, level: f32) {
 }
 
 fn avatar(p: &egui::Painter, c: Pos2, r: f32, s: &Style) {
+    // the drummer's initial on their own colour, like a name on a kick-drum head
     let col = Color32::from_rgb(s.color[0], s.color[1], s.color[2]);
-    p.circle_filled(c, r, col);
-    p.circle_filled(c + Vec2::new(0.0, -r * 0.22), r * 0.36, col.gamma_multiply(0.55).to_opaque());
-    // shoulders
-    let pts = (0..=16)
-        .map(|i| {
-            let a = std::f32::consts::PI * (i as f32 / 16.0);
-            c + Vec2::new(-a.cos() * r * 0.62, r * 0.78 - a.sin() * r * 0.42)
-        })
-        .collect::<Vec<_>>();
-    p.add(egui::Shape::convex_polygon(pts, col.gamma_multiply(0.55).to_opaque(), Stroke::NONE));
-    p.text(c + Vec2::new(r * 0.72, r * 0.72), Align2::CENTER_CENTER, &s.drummer[..1], FontId::proportional(11.0), Color32::WHITE);
+    p.circle_filled(c, r, col.gamma_multiply(0.45).to_opaque());
+    p.circle_stroke(c, r - 1.0, Stroke::new(2.0_f32, col));
+    p.text(c, Align2::CENTER_CENTER, &s.drummer[..1], FontId::proportional(r * 0.95), TEXT);
 }
 
 fn xy_pad(ui: &mut egui::Ui, size: f32, x: &mut f32, y: &mut f32) {
@@ -1639,6 +1636,12 @@ fn knob(ui: &mut egui::Ui, v: &mut f32, label: &str, size: f32) {
 fn slider_row(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, lo: &str, hi: &str) {
     ui.label(egui::RichText::new(label).color(TEXT));
     ui.horizontal(|ui| {
+        // the slider takes what its two end labels leave, so a narrow window
+        // doesn't push the whole editor (and the pattern grid) off screen
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let tw = |t: &str| ui.fonts(|f| f.layout_no_wrap(t.to_string(), font.clone(), DIM).size().x);
+        let room = ui.available_width() - tw(lo) - tw(hi) - 2.0 * ui.spacing().item_spacing.x - 2.0;
+        ui.spacing_mut().slider_width = room.clamp(40.0, 100.0);
         ui.label(egui::RichText::new(lo).small().color(DIM));
         ui.add(egui::Slider::new(v, range).show_value(false));
         ui.label(egui::RichText::new(hi).small().color(DIM));
@@ -1855,6 +1858,11 @@ pub fn style(ctx: &egui::Context) {
     v.slider_trailing_fill = true;
     v.override_text_color = None;
     ctx.set_visuals(v);
+    // egui's "small" text is 9 px: too small for the hints, captions and
+    // section headers that use it
+    ctx.style_mut(|s| {
+        s.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(10.5));
+    });
 }
 
 

@@ -21,6 +21,6 @@ pkg="dist/session-drummer-$ver-windows-x64"
 rm -rf "$pkg" && mkdir -p "$pkg"
 cp target/windows/x86_64-pc-windows-gnu/release/session-drummer.exe "$pkg/Session Drummer.exe"
 cp -r "target/windows/bundled/Session Drummer.vst3" "target/windows/bundled/Session Drummer.clap" "$pkg/"
-cp packaging/README-windows.txt assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt "$pkg/"
+cp packaging/README-windows.txt assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt THIRD_PARTY_NOTICES.md LICENSE "$pkg/"
 (cd dist && rm -f "$(basename "$pkg").zip" && python3 -m zipfile -c "$(basename "$pkg").zip" "$(basename "$pkg")")
 echo "Windows package: $pkg.zip"

@@ -1,0 +1,48 @@
+name: Validate plug-ins
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            pkg-config libx11-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libx11-xcb-dev \
+            libxcb-dri2-0-dev libgl-dev libxrandr-dev libxi-dev libwayland-dev libxkbcommon-dev \
+            libasound2-dev libjack-jackd2-dev xvfb unzip
+      - name: Unit tests
+        run: cargo test --workspace --exclude xtask
+      - name: Build VST3 + CLAP
+        run: cargo xtask bundle session_drummer_plugin --release
+      - name: clap-validator (all three plug-ins in the bundle)
+        # bash = -eo pipefail: clap-validator exits non-zero if any test fails
+        shell: bash
+        run: |
+          cargo install --locked --git https://github.com/free-audio/clap-validator \
+            --rev 1ca4c22f3214089d8c422a8df096d977adfe7ce7 clap-validator
+          clap-validator validate "target/bundled/Session Drummer.clap" | tee clap-validator.txt
+      - name: pluginval (VST3, strictness 10)
+        shell: bash
+        run: |
+          curl -sSLo pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+          unzip -oq pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --skip-gui-tests --validate-in-process \
+            --validate "target/bundled/Session Drummer.vst3" | tee pluginval.txt
+          tail -1 pluginval.txt | grep -q SUCCESS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validation-logs
+          path: |
+            clap-validator.txt
+            pluginval.txt
+          if-no-files-found: ignore

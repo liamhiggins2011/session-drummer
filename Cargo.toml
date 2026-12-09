@@ -1,13 +1,14 @@
 [package]
 name = "session-drummer"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 
 [workspace]
 members = [".", "plugin", "xtask"]
 
 [dependencies]
-claxon = "0.4.3"
+roxmltree = "0.20"
+symphonia = { version = "0.5", default-features = false, features = ["wav", "flac", "aiff", "pcm", "ogg", "vorbis", "mp3"] }
 cpal = "0.18.2"
 eframe = "0.31"
 hound = "3.5.1"
@@ -23,6 +24,7 @@ winit = "0.30"
 # nih_plug_egui with two small fixes for UI zoom (see vendor/nih_plug_egui/PATCHED.md)
 [patch."https://github.com/robbert-vdh/nih-plug.git"]
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
+nih_plug = { path = "vendor/nih_plug" }
 
 [profile.dev]
 opt-level = 1

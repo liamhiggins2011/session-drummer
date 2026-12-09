@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.6.0 — 2026-12-09
+
+### New
+- **Feel measured from real drummers.** Timing and accents now come from the
+  Groove MIDI Dataset (Magenta, CC BY 4.0): for each genre, kit piece and 16th
+  of the bar, how far real players sit ahead of or behind the beat, how their
+  stick hand accents the hats and ride, and how much each hit wanders. This
+  replaces hand-tuned guesses. `tools/gmd_pockets.py` regenerates `src/pocket.rs`.
+- **More kits.** "Choose sample folder…" now also takes DrumGizmo kits
+  (multi-microphone recordings mixed down to stereo, e.g. DRSKit, CrocellKit),
+  Hydrogen kits (`drumkit.xml`) and SFZ kits, plus AIFF, OGG and MP3 samples.
+
+### Better
+- Drum bus ends in Airwindows Tape (saturation, head bump, soft clipping)
+  instead of a plain soft limiter.
+- Easier to read: hint and caption text is larger, drummers show their
+  initial on their own colour, and vague buttons are now "Move left",
+  "Move right", "Set tempo" and "How editing works"; the position readout
+  says "Bar". At the smallest window size nothing is cut off any more: the
+  pattern grid fits and the side panels scroll.
+- Recorded drums play back with 4-point Hermite interpolation instead of
+  linear, so there are fewer artefacts when the kit's sample rate differs from
+  the host's or a tom is retuned.
+
+### Fixed
+- Loading a corrupt plug-in state no longer crashes the host (CLAP).
+- After a project or preset loads, CLAP hosts are told to refresh the
+  automatable levels, so they no longer show stale values.
+- Both found by clap-validator, which now runs in CI with pluginval
+  (strictness 10) on every push: `.github/workflows/validate.yml`.
+
 ## 0.5.0 — 2026-12-04
 
 ### New

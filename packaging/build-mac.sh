@@ -32,15 +32,15 @@ for ext in vst3 clap; do
     <key>CFBundleDisplayName</key><string>Session Drummer</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
     <key>CFBundleSignature</key><string>????</string>
-    <key>CFBundleShortVersionString</key><string>0.5.0</string>
-    <key>CFBundleVersion</key><string>0.5.0</string>
+    <key>CFBundleShortVersionString</key><string>0.6.0</string>
+    <key>CFBundleVersion</key><string>0.6.0</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
   </dict>
 </plist>
 PLIST
 done
-cp packaging/install-mac.command packaging/README-mac.txt assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt "$out/"
+cp packaging/install-mac.command packaging/README-mac.txt assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt THIRD_PARTY_NOTICES.md LICENSE "$out/"
 chmod +x "$out/install-mac.command"
 (cd dist/mac && rm -f ../Session-Drummer-Mac.zip && zip -qry ../Session-Drummer-Mac.zip "Session Drummer for Mac")
 rm -rf dist/mac

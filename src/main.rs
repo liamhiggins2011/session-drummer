@@ -207,7 +207,9 @@ fn main() -> eframe::Result<()> {
         println!("\n{} drummers, {} genres", STYLES.len(), GENRES.len());
         {
             let t0 = std::time::Instant::now();
-            match samples::find_default().map(|f| samples::load(&f)).unwrap_or_else(samples::load_builtin) {
+            // SESSION_DRUMMER_KIT=<folder> tests any kit (DrumGizmo, Hydrogen, SFZ, plain files)
+            let kit_dir = std::env::var_os("SESSION_DRUMMER_KIT").map(std::path::PathBuf::from).or_else(samples::find_default);
+            match kit_dir.map(|f| samples::load(&f)).unwrap_or_else(samples::load_builtin) {
                 Ok(k) => {
                     println!("samples: {} drums={} files={} in {:.1}s", k.name, k.drums, k.files, t0.elapsed().as_secs_f32());
                     let k = Arc::new(k);
