@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### New
+- **Two new drummers.** **Julius** (Grunge, "Arena Grunge"): loud and tight,
+  with driving eighth-note kicks and syncopated pushes, a roaring open hi-hat
+  in the chorus, long sixteenth-note snare and tom fills, and a floor-tom
+  verse. **Ansel** (Post-Punk, "Tribal Post-Punk"): cold and hypnotic, with a
+  machine-steady kick, a dry cracking snare, sparse or disco-offbeat hats, and
+  tribal floor-tom grooves that carry the song instead of the hi-hat. Both
+  play original patterns written in the style of 90s grunge and late-70s
+  post-punk, not transcriptions of any recording.
+- Drummers can now have their own tom grooves (the two highest Toms
+  settings) and their own default Humanize, so a post-punk drummer can sit
+  almost machine-steady.
 - **Six more time signatures:** 2/4, 5/4, 7/4, 7/8 (felt 2+2+3), 9/8 and
   12/8, alongside 4/4, 3/4 and 6/8. Each one uses the drummer's own grooves
   where it can (5/4 is their 4/4 bar plus a beat, 7/4 is a 4/4 bar plus a 3/4
