@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- The China and splash cymbals no longer use the synth when a kit has no
+  recordings of them (the built-in kit has neither). They're now made from the
+  kit's real crash: the China darker, shorter and driven into a trashy edge, the
+  splash small, bright and quick.
+
 ### New
 - **Two new drummers.** **Julius** (Grunge, "Arena Grunge"): loud and tight,
   with driving eighth-note kicks and syncopated pushes, a roaring open hi-hat

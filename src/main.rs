@@ -165,6 +165,13 @@ fn main() -> eframe::Result<()> {
             b.with_activate_ignoring_other_apps(false);
         }));
     }
+    if let Some(i) = args.iter().position(|a| a == "--cymbals") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| "cymbals.wav".into());
+        if let Err(e) = demo::cymbals(std::path::Path::new(&out)) {
+            eprintln!("{e}");
+        }
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--demo") {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| "demos".into());
         let only = args.get(i + 2).cloned().filter(|o| o != "all");

@@ -28,6 +28,10 @@ pub struct SampleKit {
     pub alt: Vec<Vec<Layer>>,
     /// Pitch for pieces borrowed from a neighbour (mid tom from high tom).
     pub pitch: [f32; NPIECE],
+    /// For pieces made from another cymbal: how fast they die away (0 = let
+    /// the recording ring) and how hard they are driven into a trashy edge.
+    pub decay: [f32; NPIECE],
+    pub drive: [f32; NPIECE],
     pub drums: usize,
     pub files: usize,
     /// How much snare-wire buzz to add under kick and tom hits. The built-in
@@ -460,7 +464,27 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
     // overhead / room recordings (like Salamander) already carry the snare
     // buzzing under the kick; close-miked one-shots usually don't
     let buzz = if name.to_lowercase().contains("salamander") { 0.0 } else { 0.4 };
-    Ok(SampleKit { name, folder, pieces, alt, pitch, drums, files: count, buzz })
+    // No China or splash recordings (the built-in kit has neither): make them
+    // from a real crash, not from the synth. A China is darker, shorter and
+    // trashier; a splash is a small, bright crash that's gone in a second.
+    let (mut decay, mut drive) = ([0.0f32; NPIECE], [0.0f32; NPIECE]);
+    let crash = Piece::Crash.idx();
+    let donor = share(if !alt[crash].is_empty() { &alt[crash] } else { &pieces[crash] });
+    if !donor.is_empty() {
+        let (ch, sp) = (Piece::China.idx(), Piece::Splash.idx());
+        if pieces[ch].is_empty() {
+            pieces[ch] = share(&donor);
+            pitch[ch] = 0.9;
+            decay[ch] = 2.4;
+            drive[ch] = 4.0;
+        }
+        if pieces[sp].is_empty() {
+            pieces[sp] = share(&donor);
+            pitch[sp] = 1.6;
+            decay[sp] = 4.0;
+        }
+    }
+    Ok(SampleKit { name, folder, pieces, alt, pitch, decay, drive, drums, files: count, buzz })
 }
 
 fn share(layers: &[Layer]) -> Vec<Layer> {
@@ -559,6 +583,8 @@ pub struct SVoice {
     tilt: f32,
     lp: [f32; 2],
     lp_a: f32,
+    /// Overdrive into a trashy edge (0 = clean).
+    drive: f32,
 }
 
 impl SVoice {
@@ -619,6 +645,12 @@ impl SVoice {
             l += self.tilt * (l - self.lp[0]);
             r += self.tilt * (r - self.lp[1]);
         }
+        if self.drive > 0.0 {
+            // the upturned edge of a China: loud hits flatten into a roar
+            let d = self.drive;
+            l = (l * d).tanh() / d * 1.5;
+            r = (r * d).tanh() / d * 1.5;
+        }
         let l2 = l * (1.0 - self.pan).min(1.0);
         let r2 = r * (1.0 + self.pan).min(1.0);
         (l2, r2, (l + r) * 0.5 * self.send)
@@ -641,6 +673,11 @@ pub fn voice(kit: &SampleKit, piece: Piece, vel: u8, rnd: f32, last: &mut [usize
     let layers = if use_alt { alt } else { &kit.pieces[piece.idx()] };
     let mut sv = layer_voice(layers, piece, vel, rnd, last, kit.pitch[piece.idx()] * pitch, width)?;
     sv.kind += use_alt as u16;
+    if kit.decay[piece.idx()] > 0.0 {
+        sv.choke = 1.0;
+        sv.choke_rate = kit.decay[piece.idx()];
+    }
+    sv.drive = kit.drive[piece.idx()];
     strike(&mut sv, piece, vel, rnd);
     Some(sv)
 }
@@ -715,5 +752,21 @@ pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut
         tilt: 0.0,
         lp: [0.0; 2],
         lp_a: 0.0,
+        drive: 0.0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_kit_has_real_china_and_splash() {
+        let k = load_builtin().unwrap();
+        for p in [Piece::China, Piece::Splash] {
+            assert!(!k.pieces[p.idx()].is_empty(), "{p:?} would fall back to the synth");
+            assert!(k.decay[p.idx()] > 0.0);
+        }
+        assert!(k.drive[Piece::China.idx()] > 0.0);
+    }
 }
