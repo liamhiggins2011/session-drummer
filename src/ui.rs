@@ -2,7 +2,7 @@
 
 use crate::engine::{self, Engine, MidiMsg, PortChoice};
 use crate::groove::*;
-use crate::{drummap, midifile, samples, synth};
+use crate::{describe, drummap, midifile, samples, synth};
 use crate::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +66,16 @@ pub struct App {
     map_name: String,
     /// What the last auto-map did, shown next to its button.
     map_note: String,
+    /// "Describe the sound": the window, which brain answers, the chat so
+    /// far, and a request in flight.
+    desc_open: bool,
+    desc: describe::Settings,
+    desc_conv: Arc<std::sync::Mutex<describe::Conversation>>,
+    desc_log: Vec<(bool, String)>,
+    desc_input: String,
+    desc_pending: Option<describe::Pending>,
+    desc_key: String,
+    desc_models: Option<Arc<std::sync::Mutex<Option<Result<Vec<String>, String>>>>>,
 }
 
 /// Choices for the UI size setting.
@@ -281,10 +291,19 @@ impl App {
             drum_maps: load_drum_maps(),
             map_name: String::new(),
             map_note: String::new(),
+            desc_open: false,
+            desc: describe::Settings::load(),
+            desc_conv: Arc::new(std::sync::Mutex::new(describe::Conversation::default())),
+            desc_log: Vec::new(),
+            desc_input: String::new(),
+            desc_pending: None,
+            desc_key: String::new(),
+            desc_models: None,
         };
         // screenshots of the mixer page (`SESSION_DRUMMER_VIEW=mixer --screenshot …`)
         app.mixer_view = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "mixer").unwrap_or(false);
         app.map_open = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "drummap").unwrap_or(false);
+        app.desc_open = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "describe").unwrap_or(false);
         // …and at another UI size (`SESSION_DRUMMER_ZOOM=0.75`)
         if let Some(z) = app.shot.as_ref().and_then(|_| std::env::var("SESSION_DRUMMER_ZOOM").ok()).and_then(|z| z.parse::<f32>().ok()) {
             app.zoom = z;
@@ -581,6 +600,7 @@ impl App {
         let ctx = &ui.ctx().clone();
         self.apply_zoom(ctx);
         self.drum_map_window(ctx);
+        self.describe_window(ctx);
         if !ctx.wants_keyboard_input() {
             // take the key so a focused button doesn't also get "clicked" by it
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
@@ -733,6 +753,12 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("SONG").small().strong().color(DIM));
             ui.label(egui::RichText::new(format!("{} bars", self.sections.iter().map(|s| s.bars).sum::<u32>())).small().color(DIM));
+            ui.add_space(10.0);
+            let b = egui::Button::new(egui::RichText::new("Describe the sound…").small().color(if self.desc_open { Color32::BLACK } else { TEXT }))
+                .fill(if self.desc_open { ACCENT } else { CARD });
+            if ui.add(b).on_hover_text("Say what you want in your own words (\"a laid-back 70s chorus with more ghost notes\") and the drummer's controls change to match").clicked() {
+                self.desc_open = !self.desc_open;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo").small()).on_hover_text("Ctrl+Shift+Z").clicked() {
                     self.redo_edit();
@@ -1328,6 +1354,312 @@ impl App {
     }
 
     /// Edit the note each drum is sent on; save and recall named maps.
+    fn describe_state(&self) -> describe::State {
+        describe::State {
+            drummer: self.st().drummer,
+            tempo: self.tempo,
+            era: synth::ERAS[self.engine.shared.lock().unwrap().era.min(synth::ERAS.len() - 1)].name.to_string(),
+            selected: self.sel,
+            sections: self.sections.iter().map(|s| (s.name.clone(), s.bars, s.meter, s.perf.clone())).collect(),
+        }
+    }
+
+    /// Turn the brain's answer into real control changes; returns what changed.
+    /// Section changes land in the undo history like any edit.
+    fn apply_changes(&mut self, c: &describe::Changes) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(d) = &c.drummer
+            && let Some(i) = STYLES.iter().position(|s| s.drummer.eq_ignore_ascii_case(d))
+            && i != self.style {
+                self.set_style(i);
+                self.genre = GENRES.iter().position(|g| *g == STYLES[i].genre).unwrap_or(0);
+                notes.push(format!("Drummer: {} ({})", STYLES[i].drummer, STYLES[i].tag));
+            }
+        if let Some(t) = c.tempo {
+            let following = { let sh = self.engine.shared.lock().unwrap(); sh.follow_host && sh.host_tempo.is_some() };
+            if following {
+                notes.push("Tempo: left alone (following the DAW's tempo)".into());
+            } else if t.is_finite() && (t.clamp(40.0, 240.0).round() - self.tempo.round()).abs() >= 1.0 {
+                self.tempo = t.clamp(40.0, 240.0).round();
+                notes.push(format!("Tempo: {:.0} bpm", self.tempo));
+            }
+        }
+        if let Some(e) = &c.era
+            && let Some(i) = synth::ERAS.iter().position(|x| x.name.eq_ignore_ascii_case(e)) {
+                let mut sh = self.engine.shared.lock().unwrap();
+                if sh.era != i {
+                    sh.era = i;
+                    notes.push(format!("Sound era: {}", synth::ERAS[i].name));
+                }
+            }
+        // which sections
+        let all = c.sections.iter().any(|n| n.eq_ignore_ascii_case("all"));
+        let mut targets: Vec<usize> = if all {
+            (0..self.sections.len()).collect()
+        } else {
+            (0..self.sections.len()).filter(|&i| c.sections.iter().any(|n| n.trim().eq_ignore_ascii_case(self.sections[i].name.trim()))).collect()
+        };
+        if targets.is_empty() {
+            targets.push(self.sel);
+        }
+        let st = self.st();
+        let mut changed: Vec<&str> = Vec::new();
+        let unit = |v: Option<f32>| v.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0));
+        let part = |p: &mut Part, v: Option<i32>| {
+            if let Some(v) = v {
+                if v < 0 {
+                    p.on = false;
+                } else {
+                    p.on = true;
+                    p.var = v.min(4) as u8;
+                }
+            }
+        };
+        for &i in &targets {
+            let (before, meter_before) = (self.sections[i].perf.clone(), self.sections[i].meter);
+            let perf = &mut self.sections[i].perf;
+            if let Some(name) = &c.preset
+                && let Some(pr) = st.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name.trim())) {
+                    apply_preset(perf, pr);
+                }
+            for (v, f) in [
+                (c.complexity, &mut perf.complexity),
+                (c.loudness, &mut perf.loudness),
+                (c.fills, &mut perf.fills),
+                (c.swing, &mut perf.swing),
+                (c.ghost_notes, &mut perf.ghost),
+                (c.hat_open, &mut perf.hat_open),
+                (c.humanize, &mut perf.humanize),
+                (c.bar_variation, &mut perf.variation),
+                (c.dynamics, &mut perf.dynamics),
+            ] {
+                if let Some(x) = unit(v) {
+                    *f = x;
+                }
+            }
+            if let Some(x) = c.push_pull.filter(|x| x.is_finite()) {
+                perf.push = x.clamp(-1.0, 1.0);
+            }
+            if let Some(f) = &c.feel {
+                perf.feel = match f.as_str() {
+                    "half" => TimeFeel::Half,
+                    "double" => TimeFeel::Double,
+                    _ => TimeFeel::Normal,
+                };
+            }
+            part(&mut perf.kick_snare, c.kick_snare);
+            part(&mut perf.hihat, c.hihat);
+            part(&mut perf.cymbals, c.cymbals);
+            part(&mut perf.toms, c.toms);
+            part(&mut perf.perc, c.percussion);
+            if let Some(k) = c.percussion_sound.as_ref().and_then(|n| PercKind::ALL.iter().find(|p| p.label().eq_ignore_ascii_case(n))) {
+                perf.perc_kind = *k;
+            }
+            if let Some(b) = c.crash_on_entry {
+                perf.crash_entry = b;
+            }
+            if let Some(b) = c.count_in {
+                perf.count_in = b;
+            }
+            if let Some(e) = &c.ending {
+                perf.ending = if e == "stop" { Ending::Stop } else { Ending::Fill };
+            }
+            if let Some(m) = c.meter.as_ref().and_then(|l| Meter::ALL.iter().find(|m| m.label() == l.trim())) {
+                self.sections[i].meter = *m;
+            }
+            let after = &self.sections[i].perf;
+            if self.sections[i].meter != meter_before {
+                changed.push("time signature");
+            }
+            changed.extend(perf_diff(&before, after));
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        if notes.is_empty() && changed.is_empty() {
+            notes.push("Nothing needed changing".into());
+        }
+        if !changed.is_empty() {
+            let names: Vec<&str> = if all { vec!["every section"] } else { targets.iter().map(|&i| self.sections[i].name.as_str()).collect() };
+            let mut uniq = names.clone();
+            uniq.dedup();
+            notes.push(format!("{}: {}", uniq.join(", "), changed.join(", ")));
+        }
+        notes
+    }
+
+    fn describe_window(&mut self, ctx: &egui::Context) {
+        // an answer arrived
+        let done = self.desc_pending.as_ref().and_then(|p| p.lock().unwrap().take());
+        if let Some(r) = done {
+            self.desc_pending = None;
+            match r {
+                Ok(c) => {
+                    let notes = self.apply_changes(&c);
+                    let mut msg = c.reply.trim().to_string();
+                    for n in notes {
+                        msg.push_str(&format!("\n• {n}"));
+                    }
+                    self.desc_log.push((false, msg));
+                }
+                Err(e) => self.desc_log.push((false, format!("⚠ {e}"))),
+            }
+        }
+        if !self.desc_open {
+            return;
+        }
+        let mut open = true;
+        let mut send: Option<String> = None;
+        // screenshots of an answered request (`SESSION_DRUMMER_ASK="…" --screenshot …`)
+        if self.shot.is_some() && self.desc_log.is_empty() && self.desc_pending.is_none()
+            && let Ok(q) = std::env::var("SESSION_DRUMMER_ASK") {
+                send = Some(q);
+            }
+        let busy = self.desc_pending.is_some();
+        let before = (self.desc.brain, self.desc.ollama_model.clone(), self.desc.ollama_url.clone(), self.desc.claude_model.clone());
+        egui::Window::new("Describe the sound")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(Vec2::new(440.0, 460.0))
+            .default_pos(ctx.screen_rect().center() - Vec2::new(220.0, 230.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Brain").color(DIM));
+                    for b in [describe::Brain::BuiltIn, describe::Brain::Local, describe::Brain::Claude] {
+                        ui.selectable_value(&mut self.desc.brain, b, b.label()).on_hover_text(b.hint());
+                    }
+                });
+                match self.desc.brain {
+                    describe::Brain::BuiltIn => {}
+                    describe::Brain::Local => {
+                        if self.desc_models.is_none() {
+                            let slot = Arc::new(std::sync::Mutex::new(None));
+                            let (out, url, c) = (slot.clone(), self.desc.ollama_url.clone(), ctx.clone());
+                            std::thread::spawn(move || {
+                                *out.lock().unwrap() = Some(describe::ollama_models(&url));
+                                c.request_repaint();
+                            });
+                            self.desc_models = Some(slot);
+                        }
+                        let models = self.desc_models.as_ref().and_then(|m| m.lock().unwrap().clone());
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Model").color(DIM));
+                            match &models {
+                                Some(Ok(list)) if !list.is_empty() => {
+                                    if self.desc.ollama_model.is_empty() || !list.contains(&self.desc.ollama_model) {
+                                        self.desc.ollama_model = list.iter().find(|m| m.starts_with("qwen3:8")).or(list.first()).cloned().unwrap_or_default();
+                                    }
+                                    egui::ComboBox::from_id_salt("ollama-model").selected_text(self.desc.ollama_model.clone()).show_ui(ui, |ui| {
+                                        for m in list {
+                                            ui.selectable_value(&mut self.desc.ollama_model, m.clone(), m);
+                                        }
+                                    });
+                                }
+                                Some(Ok(_)) => {
+                                    ui.label(egui::RichText::new("Ollama has no models. Run `ollama pull qwen3:8b`.").color(DIM));
+                                }
+                                Some(Err(_)) => {
+                                    ui.label(egui::RichText::new("Ollama isn't running on this computer.").color(DIM));
+                                }
+                                None => {
+                                    ui.label(egui::RichText::new("Looking for Ollama…").color(DIM));
+                                }
+                            }
+                            if ui.small_button("Refresh").clicked() {
+                                self.desc_models = None;
+                            }
+                        });
+                    }
+                    describe::Brain::Claude => {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Model").color(DIM));
+                            ui.add(egui::TextEdit::singleline(&mut self.desc.claude_model).desired_width(150.0));
+                            let ready = describe::claude_ready();
+                            ui.label(egui::RichText::new(if ready { "API key found" } else { "No API key yet" }).small().color(if ready { ACCENT } else { DIM }));
+                        });
+                        if !describe::claude_ready() {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("API key").color(DIM));
+                                ui.add(egui::TextEdit::singleline(&mut self.desc_key).password(true).desired_width(220.0).hint_text("sk-ant-…"));
+                                if ui.add_enabled(!self.desc_key.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                                    let r = describe::store_key(&self.desc_key);
+                                    self.desc_key.clear();
+                                    if let Err(e) = r {
+                                        self.desc_log.push((false, format!("⚠ Couldn't save the key: {e}")));
+                                    }
+                                }
+                            });
+                            ui.label(egui::RichText::new("Or sign in with `ant auth login` in a terminal. A saved key stays on this computer (~/.config/session-drummer), never in songs or DAW projects. Requests are billed to your Anthropic account.").small().color(DIM));
+                        }
+                    }
+                }
+                ui.label(egui::RichText::new(self.desc.brain.hint()).small().color(DIM));
+                ui.separator();
+                let h = (ui.available_height() - 64.0).max(120.0);
+                egui::ScrollArea::vertical().max_height(h).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                    if self.desc_log.is_empty() {
+                        ui.label(egui::RichText::new("Describe the drums you hear in your head. Changes go to the selected section unless you name others (\"the choruses\", \"the whole song\"). Ctrl+Z undoes section changes.").color(DIM));
+                        ui.add_space(6.0);
+                        for ex in [
+                            "Make the chorus huge and trashy, with bigger fills",
+                            "Laid-back 70s feel with more ghost notes at 96 bpm",
+                            "Sparse, hypnotic verse on the floor toms",
+                            "Whole song in 7/8, tight and machine-like",
+                        ] {
+                            if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new(ex).small()).fill(CARD)).clicked() {
+                                send = Some(ex.to_string());
+                            }
+                        }
+                    }
+                    for (me, text) in &self.desc_log {
+                        let (fill, col, align) = if *me { (CARD, TEXT, egui::Align::Max) } else { (PANEL, TEXT, egui::Align::Min) };
+                        ui.with_layout(egui::Layout::top_down(align), |ui| {
+                            egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(egui::Margin::symmetric(9, 6)).show(ui, |ui| {
+                                ui.set_max_width(340.0);
+                                ui.label(egui::RichText::new(text).color(col));
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(egui::RichText::new("Listening…").color(DIM));
+                        });
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let te = ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut self.desc_input).desired_width(ui.available_width() - 120.0).hint_text("e.g. heavier chorus, open hats, half time"),
+                    );
+                    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (ui.add_enabled(!busy && !self.desc_input.trim().is_empty(), egui::Button::new("Send")).clicked() || enter) && !self.desc_input.trim().is_empty() {
+                        send = Some(std::mem::take(&mut self.desc_input));
+                        te.request_focus();
+                    }
+                    if ui.add_enabled(!busy && !self.desc_log.is_empty(), egui::Button::new("New chat")).on_hover_text("Forget this conversation").clicked() {
+                        self.desc_log.clear();
+                        self.desc_conv.lock().unwrap().clear();
+                    }
+                });
+            });
+        self.desc_open = open;
+        if before != (self.desc.brain, self.desc.ollama_model.clone(), self.desc.ollama_url.clone(), self.desc.claude_model.clone()) {
+            self.desc.store();
+            if before.0 != self.desc.brain {
+                self.desc_conv.lock().unwrap().clear();
+            }
+        }
+        if let Some(text) = send {
+            let text = text.trim().to_string();
+            self.desc_log.push((true, text.clone()));
+            let c = ctx.clone();
+            self.desc_pending = Some(describe::ask(&self.desc, self.desc_conv.clone(), self.describe_state(), text, move || c.request_repaint()));
+        }
+    }
+
     fn drum_map_window(&mut self, ctx: &egui::Context) {
         if !self.map_open {
             return;
@@ -1533,6 +1865,49 @@ impl App {
 
 
 // ---------------- widgets ----------------
+
+/// The names of the controls that differ between two section settings.
+fn perf_diff(a: &Perf, b: &Perf) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    let near = |x: f32, y: f32| (x - y).abs() < 0.005;
+    for (x, y, n) in [
+        (a.complexity, b.complexity, "complexity"),
+        (a.loudness, b.loudness, "loudness"),
+        (a.fills, b.fills, "fills"),
+        (a.swing, b.swing, "swing"),
+        (a.ghost, b.ghost, "ghost notes"),
+        (a.push, b.push, "push/pull"),
+        (a.hat_open, b.hat_open, "hi-hat openness"),
+        (a.humanize, b.humanize, "humanize"),
+        (a.variation, b.variation, "bar variation"),
+        (a.dynamics, b.dynamics, "dynamics"),
+    ] {
+        if !near(x, y) {
+            v.push(n);
+        }
+    }
+    for (x, y, n) in [(a.kick_snare, b.kick_snare, "kick & snare"), (a.hihat, b.hihat, "hi-hat"), (a.cymbals, b.cymbals, "cymbals"), (a.toms, b.toms, "toms"), (a.perc, b.perc, "percussion")] {
+        if x != y {
+            v.push(n);
+        }
+    }
+    if a.perc_kind != b.perc_kind && b.perc.on {
+        v.push("percussion sound");
+    }
+    if a.feel != b.feel {
+        v.push("feel");
+    }
+    if a.crash_entry != b.crash_entry {
+        v.push("crash on entry");
+    }
+    if a.count_in != b.count_in {
+        v.push("count-in");
+    }
+    if a.ending != b.ending {
+        v.push("ending");
+    }
+    v
+}
 
 fn logo(p: &egui::Painter, r: Rect) {
     p.circle_filled(r.center(), r.width() / 2.0, ACCENT);

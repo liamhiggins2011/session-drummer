@@ -2,13 +2,17 @@
 
 ## Unreleased
 
-### Fixed
-- The China and splash cymbals no longer use the synth when a kit has no
-  recordings of them (the built-in kit has neither). They're now made from the
-  kit's real crash: the China darker, shorter and driven into a trashy edge, the
-  splash small, bright and quick.
-
 ### New
+- **Describe the sound.** A "Describe the sound…" button above the song opens
+  a chat. Say what you want and the drummer's controls change to match:
+  sections, feel, loudness, fills, ghost notes, hats, toms, percussion,
+  time signature, tempo, sound era or even the drummer. Three brains:
+  **Built-in** (offline keyword matching, no setup), **Local AI** (any model
+  in Ollama on your computer), and **Claude** (Anthropic's API, using your
+  own key or `ant auth login`, with the answer held to the controls' JSON
+  schema). The API key is kept in `~/.config/session-drummer`, never in songs
+  or DAW projects. Section changes go into the undo history.
+
 - **Two new drummers.** **Julius** (Grunge, "Arena Grunge"): loud and tight,
   with driving eighth-note kicks and syncopated pushes, a roaring open hi-hat
   in the chorus, long sixteenth-note snare and tom fills, and a floor-tom
@@ -37,6 +41,12 @@
   bar, 12/8 is their 6/8 feel twice), and has its own count-in, fills,
   backbeats and MIDI time signature. Hover a time signature in the menu to see
   what it's for. The pattern grid widens to show bars longer than 16 steps.
+
+### Fixed
+- The China and splash cymbals no longer use the synth when a kit has no
+  recordings of them (the built-in kit has neither). They're now made from the
+  kit's real crash: the China darker, shorter and driven into a trashy edge, the
+  splash small, bright and quick.
 
 ## 0.6.0 — 2026-12-09
 

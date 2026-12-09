@@ -22,6 +22,8 @@ mod samples;
 #[path = "../../src/synth.rs"]
 #[allow(dead_code)]
 mod synth;
+#[path = "../../src/describe.rs"]
+mod describe;
 #[path = "../../src/ui.rs"]
 #[allow(dead_code)]
 mod ui;
