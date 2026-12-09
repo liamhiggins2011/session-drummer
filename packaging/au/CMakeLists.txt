@@ -15,7 +15,7 @@ set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 set(CMAKE_CXX_STANDARD 17)
 
-project(session-drummer-au VERSION 0.5.0 LANGUAGES C CXX OBJC OBJCXX)
+project(session-drummer-au VERSION 0.6.0 LANGUAGES C CXX OBJC OBJCXX)
 
 if (NOT DEFINED SD_CLAP)
     message(FATAL_ERROR "Pass -DSD_CLAP=/path/to/Session Drummer.clap")

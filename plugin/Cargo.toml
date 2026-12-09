@@ -1,6 +1,6 @@
 [package]
 name = "session_drummer_plugin"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Session Drummer as a VST3 / CLAP instrument: a virtual drummer that follows your DAW"
 license = "GPL-3.0-or-later"

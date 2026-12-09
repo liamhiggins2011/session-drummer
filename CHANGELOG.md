@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-09
 
 ### New
 - **Feel measured from real drummers.** Timing and accents now come from the
@@ -15,6 +15,11 @@
 ### Better
 - Drum bus ends in Airwindows Tape (saturation, head bump, soft clipping)
   instead of a plain soft limiter.
+- Easier to read: hint and caption text is larger, drummers show their
+  initial on their own colour, and vague buttons are now "Move left",
+  "Move right", "Set tempo" and "How editing works"; the position readout
+  says "Bar". At the smallest window size nothing is cut off any more: the
+  pattern grid fits and the side panels scroll.
 - Recorded drums play back with 4-point Hermite interpolation instead of
   linear, so there are fewer artefacts when the kit's sample rate differs from
   the host's or a tom is retuned.
