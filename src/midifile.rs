@@ -20,7 +20,7 @@ pub fn write(events: &[Ev], range: (u32, u32), tempo: f32, name: &str, meters: &
     let mut msgs: Vec<(u32, u8, Vec<u8>)> = Vec::new();
     for &(t, m) in meters.iter().filter(|m| m.0 > 0) {
         let (num, den) = m.midi();
-        msgs.push((t, 0, vec![0xFF, 0x58, 0x04, num, den, if m == Meter::SixEight { 36 } else { 24 }, 8]));
+        msgs.push((t, 0, vec![0xFF, 0x58, 0x04, num, den, m.midi_click(), 8]));
     }
     let inside: Vec<&Ev> = events.iter().filter(|e| e.tick >= range.0 && e.tick < range.1).collect();
     for (i, e) in inside.iter().enumerate() {
@@ -46,7 +46,7 @@ pub fn write(events: &[Ev], range: (u32, u32), tempo: f32, name: &str, meters: &
     // time signature at the start
     let m0 = meters.first().map(|m| m.1).unwrap_or_default();
     let (num, den) = m0.midi();
-    trk.extend_from_slice(&[0x00, 0xFF, 0x58, 0x04, num, den, if m0 == Meter::SixEight { 36 } else { 24 }, 8]);
+    trk.extend_from_slice(&[0x00, 0xFF, 0x58, 0x04, num, den, m0.midi_click(), 8]);
     let mut last = 0;
     for (t, _, b) in &msgs {
         vlq(&mut trk, t - last);

@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.7.0 — 2026-12-09
+
+### New
+- **Describe the sound.** A "Describe the sound…" button above the song opens
+  a chat. Say what you want and the drummer's controls change to match:
+  sections, feel, loudness, fills, ghost notes, hats, toms, percussion,
+  time signature, tempo, sound era or even the drummer. Three brains:
+  **Built-in** (offline keyword matching, no setup), **Local AI** (any model
+  in Ollama on your computer), and **Claude** (Anthropic's API, using your
+  own key or `ant auth login`, with the answer held to the controls' JSON
+  schema). The API key is kept in `~/.config/session-drummer`, never in songs
+  or DAW projects. Section changes go into the undo history.
+- **Famous styles as references.** Ask for "verses like Bonham" or "a Nirvana
+  chorus" and the closest drummer on the roster plays with that kind of feel
+  (era, loudness, fills, push/pull, hats, looseness). Only the controls are
+  set; the patterns stay the roster drummer's own, nothing is transcribed,
+  and none of those musicians is connected with Session Drummer. The list is
+  under "Famous styles it knows" in the Describe window.
+- **Local AI is lighter.** Local models now only name which controls move and
+  which way ("loudness: much more"), applied relative to each section, and
+  the model is warmed up when the window opens.
+
+- **Two new drummers.** **Julius** (Grunge, "Arena Grunge"): loud and tight,
+  with driving eighth-note kicks and syncopated pushes, a roaring open hi-hat
+  in the chorus, long sixteenth-note snare and tom fills, and a floor-tom
+  verse. **Ansel** (Post-Punk, "Tribal Post-Punk"): cold and hypnotic, with a
+  machine-steady kick, a dry cracking snare, sparse or disco-offbeat hats, and
+  tribal floor-tom grooves that carry the song instead of the hi-hat. Both
+  play original patterns written in the style of 90s grunge and late-70s
+  post-punk, not transcriptions of any recording.
+- **Oliver** in a new **Arena Rock** style ("Arena Rock Showman"): all energy and flash, with busy
+  sixteenth-note hats and open-hat barks, a snappy ghost-note snare, disco
+  hats in the build-ups and huge descending tom fills. Original patterns in
+  that style, like Julius and Ansel. Arena Rock gets its own feel measured
+  from the Groove MIDI Dataset (rock with a little pop and funk).
+- **Six more drummers and two new styles**, all original patterns:
+  **Hollis** (Indie Rock, lo-fi basement indie), **Ezra** (Indie Rock, math
+  rock & Midwest emo, at home in 7/8 and 5/4), **Rufus** (Rock, 70s blues-rock
+  shuffle), **Wade** (Rock, surf & garage stomp), **Clay** (Stoner & Doom,
+  desert stoner groove) and **Nell** (Alternative, baggy Britpop). Indie Rock
+  and Stoner & Doom get their own feel from the Groove MIDI Dataset.
+- Drummers can now have their own tom grooves (the two highest Toms
+  settings), their own default Humanize and their own hi-hat openness, so a post-punk drummer can sit
+  almost machine-steady.
+- **Six more time signatures:** 2/4, 5/4, 7/4, 7/8 (felt 2+2+3), 9/8 and
+  12/8, alongside 4/4, 3/4 and 6/8. Each one uses the drummer's own grooves
+  where it can (5/4 is their 4/4 bar plus a beat, 7/4 is a 4/4 bar plus a 3/4
+  bar, 12/8 is their 6/8 feel twice), and has its own count-in, fills,
+  backbeats and MIDI time signature. Hover a time signature in the menu to see
+  what it's for. The pattern grid widens to show bars longer than 16 steps.
+
+### Fixed
+- The China and splash cymbals no longer use the synth when a kit has no
+  recordings of them (the built-in kit has neither). They're now made from the
+  kit's real crash: the China darker, shorter and driven into a trashy edge, the
+  splash small, bright and quick.
+
 ## 0.6.0 — 2026-12-09
 
 ### New

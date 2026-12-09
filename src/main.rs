@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod demo;
+mod describe;
 mod drummap;
 mod engine;
 mod player;
@@ -164,6 +165,49 @@ fn main() -> eframe::Result<()> {
         options.event_loop_builder = Some(Box::new(|b| {
             b.with_activate_ignoring_other_apps(false);
         }));
+    }
+    // `--describe "<request>"`: ask a brain about the default song and print
+    // what it would change (SESSION_DRUMMER_BRAIN=builtin|local|claude)
+    if let Some(i) = args.iter().position(|a| a == "--describe") {
+        let text = args.get(i + 1).cloned().unwrap_or_default();
+        let st = groove::STYLES.iter().find(|s| s.drummer == "Rhett").unwrap();
+        let state = describe::State {
+            drummer: st.drummer,
+            tempo: st.tempo,
+            era: "90s".into(),
+            selected: 1,
+            sections: ui::default_song(st).into_iter().map(|s| (s.name, s.bars, s.meter, s.perf)).collect(),
+        };
+        let mut set = describe::Settings::load();
+        set.brain = match std::env::var("SESSION_DRUMMER_BRAIN").as_deref() {
+            Ok("local") => describe::Brain::Local,
+            Ok("claude") => describe::Brain::Claude,
+            _ => describe::Brain::BuiltIn,
+        };
+        if let Ok(m) = std::env::var("SESSION_DRUMMER_MODEL") {
+            set.ollama_model = m;
+        }
+        let t = std::time::Instant::now();
+        let slot = describe::ask(&set, Default::default(), state, text, || {});
+        loop {
+            if let Some(r) = slot.lock().unwrap().take() {
+                match r {
+                    Ok(c) => println!("{c:#?}"),
+                    Err(e) => eprintln!("error: {e}"),
+                }
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        eprintln!("({:.1}s)", t.elapsed().as_secs_f32());
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--cymbals") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| "cymbals.wav".into());
+        if let Err(e) = demo::cymbals(std::path::Path::new(&out)) {
+            eprintln!("{e}");
+        }
+        return Ok(());
     }
     if let Some(i) = args.iter().position(|a| a == "--demo") {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| "demos".into());

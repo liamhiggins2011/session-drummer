@@ -85,3 +85,27 @@ pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Every cymbal, soft then hard, two seconds apart: for judging how they sound.
+pub fn cymbals(path: &Path) -> Result<(), String> {
+    use crate::groove::Piece;
+    let kit = Arc::new(crate::samples::load_builtin()?);
+    let sr = 44100.0f32;
+    let mut k = crate::synth::Kit::new();
+    k.samples = Some(kit);
+    let hits = [Piece::Crash, Piece::China, Piece::Splash, Piece::Ride, Piece::China, Piece::China];
+    let mut wav = hound::WavWriter::create(path, hound::WavSpec { channels: 2, sample_rate: sr as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int })
+        .map_err(|e| e.to_string())?;
+    let gap = (2.0 * sr) as usize;
+    let total = gap * (hits.len() * 2 + 1);
+    for i in 0..total {
+        if i % gap == 0 && i / gap < hits.len() * 2 {
+            let n = i / gap;
+            k.trigger(hits[n / 2], if n % 2 == 0 { 70 } else { 115 }, 0, 3);
+        }
+        let (l, r) = k.next(sr, 3);
+        wav.write_sample((l * 0.9).clamp(-1.0, 1.0).mul_add(32767.0, 0.0) as i16).ok();
+        wav.write_sample((r * 0.9).clamp(-1.0, 1.0).mul_add(32767.0, 0.0) as i16).ok();
+    }
+    wav.finalize().map_err(|e| e.to_string())
+}

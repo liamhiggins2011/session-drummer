@@ -214,10 +214,10 @@ impl Perf {
             perc: Part { on: s.perc_default, var: 1 },
             perc_kind: s.perc,
             feel: TimeFeel::Normal,
-            humanize: 0.5,
+            humanize: s.humanize,
             ghost: 0.5,
             push: 0.0,
-            hat_open: if s.big_snare { 0.65 } else { 0.4 },
+            hat_open: s.hat_open,
             variation: 0.5,
             dynamics: 0.5,
             crash_entry: true,
@@ -238,12 +238,19 @@ pub struct Style {
     pub kicks: [&'static str; 5],
     pub snares: [&'static str; 5],
     pub hats: [&'static str; 5],
+    /// The drummer's own tom grooves for the two highest Toms settings
+    /// (F/f floor tom, M/m mid, T/t high; capital = accent). "" = the shared one.
+    pub toms: [&'static str; 2],
     pub perc: PercKind,
     pub perc_default: bool,
     pub ride_default: bool,
     pub clap_snare: bool,
     pub soft_sidestick: bool,
     pub fill_busy: f32,
+    /// Where Humanize starts: lower is steadier, more machine-like.
+    pub humanize: f32,
+    /// Where the Hi-hat (open) slider starts: how loose the foot sits.
+    pub hat_open: f32,
     pub kit: usize,
     pub big_snare: bool,
     pub color: [u8; 3],
@@ -272,8 +279,8 @@ const fn pt(name: &'static str, x: f32, y: f32, fills: f32, ks: u8, hat: u8, cym
     Preset { name, x, y, fills, ks, hat, cym, perc, toms }
 }
 
-pub const GENRES: [&str; 14] = [
-    "Rock", "Grunge", "Post-Punk", "Punk", "Alternative", "Songwriter", "R&B", "Funk", "Country", "Reggae", "Jazz", "Electronic", "Hip Hop", "Percussion",
+pub const GENRES: [&str; 17] = [
+    "Rock", "Arena Rock", "Grunge", "Stoner & Doom", "Post-Punk", "Punk", "Alternative", "Indie Rock", "Songwriter", "R&B", "Funk", "Country", "Reggae", "Jazz", "Electronic", "Hip Hop", "Percussion",
 ];
 
 // Pattern letters: X accent, x normal, g ghost, o open hat, H/h half-open hat, . rest
@@ -289,12 +296,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x.......x.x.....", "x......xx.x.....", "x..x....x.x.....", "x..x..x.x.x...x."],
         snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", "....X..g.g..X.g."],
         hats: ["X...x...X...x...", "X.x.X.x.X.x.X.x.", "X.x.X.x.X.x.X.o.", "XxxxXxxxXxxxXxxx", "XxxoXxxxXxxoXxox"],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.6,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [214, 96, 64],
@@ -318,12 +328,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x...x...x...x...", "x.x...x.x.x...x.", "x.x.x.x.x.x.x.x.", "x.xx..x.x.xx..x."],
         snares: ["....X.......X...", "....X.......X...", "....X..g....X...", "..X...X...X...X.", "..X.g.X...X.g.X."],
         hats: ["X...X...X...X...", "XxXxXxXxXxXxXxXx", "XoXoXoXoXoXoXoXo", "XxXxXxXxXxXxXxXo", "oooooooooooooooo"],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.8,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [230, 60, 90],
@@ -347,12 +360,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x.....x.x.......", "x.....x...x.....", "x..x..x...x..x..", "x..x..x.x.x..x.x"],
         snares: ["....X.......X...", "....X.......X...", "....X..g....X..g", ".g..X..g.g..X...", ".g..X.gg.g..X.g."],
         hats: ["x...x...x...x...", "X.x.X.x.X.x.X.x.", "X.xoX.x.X.xoX.x.", "XxgxXxgxXxgxXxgx", "XxgoXxgxXxgoXxgx"],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: true,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.5,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [120, 180, 90],
@@ -376,12 +392,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x.......x.....x.", "x......x..x.....", "x.....x...x...x.", "x..x..x...x..x.."],
         snares: ["....x.......x...", "....x.......x...", "....x.......x..g", "....x..g....x...", ".g..x..g.g..x.g."],
         hats: ["x...x...x...x...", "x.x.x.x.x.x.x.x.", "x.g.x.g.x.g.x.o.", "xgggxgggxgggxggg", "xggoxgggxggoxggg"],
+        toms: ["", ""],
         perc: PercKind::Shaker,
         perc_default: true,
         ride_default: true,
         clap_snare: false,
         soft_sidestick: true,
         fill_busy: 0.35,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [200, 160, 90],
@@ -405,12 +424,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.........x.....", "x.....x...x.....", "x..x......x..x..", "x..x..x...x..x..", "xx.x..x..xx..x.."],
         snares: ["....X.......X...", "....X..g....X...", ".g..X..g.g..X..g", ".g..X.gg.g..X.gg", "gg.gXg.ggg.gX.gg"],
         hats: ["x.x.x.x.x.x.x.x.", "XxXxXxXxXxXxXxXx", "XgxgXgxgXgxgXgxo", "XgxgXgxgXgxgXgxg", "XgxoXgxgXgxoXgxg"],
+        toms: ["", ""],
         perc: PercKind::Shaker,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: true,
         fill_busy: 0.45,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [170, 110, 200],
@@ -434,12 +456,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x...x...x...x...", "x...x...x...x...", "x...x...x...x..x", "x...x..xx...x...", "x...x..xx...x.xx"],
         snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", "....X..g..g.X.g."],
         hats: ["..o...o...o...o.", "..o...o...o...o.", "x.o.x.o.x.o.x.o.", "xxoxxxoxxxoxxxox", "xxoxxxoxxxoxxxxo"],
+        toms: ["", ""],
         perc: PercKind::Shaker,
         perc_default: true,
         ride_default: false,
         clap_snare: true,
         soft_sidestick: false,
         fill_busy: 0.4,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 2,
         big_snare: false,
         color: [60, 170, 230],
@@ -463,12 +488,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.........x.....", "x.......x.x.....", "x..x......x.....", "x..x....x.x..x..", "xx.x....x.xx.x.."],
         snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", ".g..X..g....X.g."],
         hats: ["x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "XxXxXxXxXxXxXxXx", "XxXxXxXxXxXxXxxx", "XxxxXxXxXxxxXxox"],
+        toms: ["", ""],
         perc: PercKind::Clap,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.3,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [240, 180, 50],
@@ -492,12 +520,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x.....x.x.......", "x..x....x..x....", "x..x..x.x..x..x.", "x..x..x.x..x.xx."],
         snares: ["................", "............x...", "....x.......x...", "....x..g....x...", ".g..x..g.g..x.g."],
         hats: ["x...x...x...x...", "x.x.x.x.x.x.x.x.", "x.x.x.x.x.x.x.o.", "xgxgxgxgxgxgxgxg", "xgxoxgxgxgxoxgxg"],
+        toms: ["", ""],
         perc: PercKind::Congas,
         perc_default: true,
         ride_default: true,
         clap_snare: false,
         soft_sidestick: true,
         fill_busy: 0.4,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [230, 130, 50],
@@ -521,12 +552,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x.......xx......", "x......xx.x.....", "x..x....x.x....x", "x.xx...xx.x..x.x"],
         snares: ["....X.......X...", "....X.......X...", "....X.......X.X.", "....X..g....X.X.", ".g..X..g.g..X.XX"],
         hats: ["X.x.X.x.X.x.X.x.", "H.h.H.h.H.h.H.h.", "H.h.H.h.H.h.H.o.", "H.H.H.H.H.H.H.H.", "H.o.H.o.H.o.H.o."],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.75,
+        humanize: 0.5,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [150, 140, 80],
@@ -550,12 +584,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x......xx.......", "x..x....x.......", "x..x..x.x.......", "xx.x..x.xx.x...."],
         snares: ["........X.......", "........X.......", "........X......g", "....g...X.......", "..g.g...X...g..g"],
         hats: ["X...x...X...x...", "H...h...H...h...", "H.h.H.h.H.h.H.h.", "H.H.H.H.H.H.H.H.", "o...o...o...o..."],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.55,
+        humanize: 0.5,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [110, 100, 70],
@@ -579,12 +616,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x...x...x...x...", "x.x...x.x.x...x.", "x...x.x.x...x.x.", "x.x.x.x.x.x.x.x."],
         snares: ["....X.......X...", "....X.......X...", "....X.......X...", "....X..g....X...", "..g.X.....g.X..g"],
         hats: ["X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "XxXxXxXxXxXxXxXx", "XxxoXxxxXxxoXxxx", "XxxxXxxoXxxxXxxo"],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.5,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [90, 110, 150],
@@ -608,12 +648,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x...x...x...x...", "x.....x.x.......", "x..x..x.x..x..x.", "x.xx..x.x.xx..x."],
         snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", "....X.g.....X.g."],
         hats: ["x...x...x...x...", "X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "X.o.X.o.X.o.X.o.", "XxoxXxoxXxoxXxox"],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.45,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [140, 80, 140],
@@ -637,12 +680,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.x...x.x.x...x.", "x.x...x.x.x...x.", "x.x.x.x.x.x.x.x.", "xxx.x.xxxxx.x.xx", "x.xxx.x.x.xxx.x."],
         snares: ["....X.......X...", "....X.......X...", "....X..X....X...", "....X..X....X..X", "..X.X..X..X.X..X"],
         hats: ["X.X.X.X.X.X.X.X.", "o.o.o.o.o.o.o.o.", "XxXxXxXxXxXxXxXx", "H.H.H.H.H.H.H.H.", "o.o.o.o.o.o.o.o."],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.85,
+        humanize: 0.5,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [220, 40, 40],
@@ -666,12 +712,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x......xx.......", "x.....x.x.......", "x..x..x.x..x....", "x..x..x.x..x..x."],
         snares: ["....X.......X...", "....X.......X...", "....X.......X..g", "....X..g....X...", "..g.X..g..g.X.g."],
         hats: ["x.x.x.x.x.x.x.x.", "H.h.H.h.H.h.H.h.", "XxxxXxxxXxxxXxxx", "o.o.o.o.o.o.o.o.", "HhhhHhhhHhhhHhhh"],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.45,
+        humanize: 0.5,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [180, 150, 210],
@@ -695,12 +744,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.........x.....", "x.....x...x.....", "x..x......x..x..", "x..x..x...x..x..", "x.xx..x..xx..x.x"],
         snares: [".g..X..g.g..X..g", ".g..X..g.g..X..g", "gg.gX..g.g.gX..g", ".g.gX.gg.g.gX.gg", "ggggXgggggggXggg"],
         hats: ["X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "XxxxXxxoXxxxXxxo", "XxXxXxXxXxXxXxXo", "XxxoXxxxXxxoXxxx"],
+        toms: ["", ""],
         perc: PercKind::Cowbell,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.55,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [230, 110, 40],
@@ -724,12 +776,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x.....x.x.......", "x..x..x.x.......", "x..x..x.x..x....", "x..x..x.x..x..x."],
         snares: ["....X.......X...", "X...X...X...X...", "X...X...X...X...", "X...X...X...X..g", "X..gX...X..gX..g"],
         hats: ["x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "X.x.X.x.X.x.X.o.", "XxxxXxxxXxxxXxxx", "X.o.X.o.X.o.X.o."],
+        toms: ["", ""],
         perc: PercKind::Tambourine,
         perc_default: true,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: false,
         fill_busy: 0.4,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [200, 90, 120],
@@ -753,12 +808,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x.......x.......", "x...x...x...x...", "x.....x.x.......", "x..x....x..x....", "x.xx..x.x.xx..x."],
         snares: ["....X.......X...", "g.g.X.g.g.g.X.g.", "ggggXgggggggXggg", "gggXXgggggggXggX", "ggXgXggXggXgXggX"],
         hats: ["x...x...x...x...", "x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "X.o.X.o.X.o.X.o."],
+        toms: ["", ""],
         perc: PercKind::Shaker,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: true,
         fill_busy: 0.4,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [190, 140, 80],
@@ -782,12 +840,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["........x.......", "........x.......", "........x.......", "x.......x.......", "x...x...x...x..."],
         snares: ["........X.......", "........X.......", "........X......g", "....g...X.....g.", "..g.g...X.g...g."],
         hats: ["..x...x...x...x.", "x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "XxXxXxXxXxXxXxXx", "x.o.x.o.x.o.x.o."],
+        toms: ["", ""],
         perc: PercKind::Shaker,
         perc_default: false,
         ride_default: false,
         clap_snare: false,
         soft_sidestick: true,
         fill_busy: 0.35,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [80, 170, 80],
@@ -811,12 +872,15 @@ pub static STYLES: &[Style] = &[
         kicks: ["x...............", "x.......x.......", "x.........x.....", "x..x......x.....", "x.....x..x...x.."],
         snares: ["................", "..........g.....", "...g......g..g..", ".g....g...g..g..", "...gx.g..g.gx..g"],
         hats: ["....x.......x...", "....x.......x...", "....x.......x...", "x...x...x...x...", "x...x...x...x..."],
+        toms: ["", ""],
         perc: PercKind::Shaker,
         perc_default: false,
         ride_default: true,
         clap_snare: false,
         soft_sidestick: true,
         fill_busy: 0.5,
+        humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [100, 140, 200],
@@ -827,6 +891,294 @@ pub static STYLES: &[Style] = &[
             pt("Bebop Comping", 0.8, 0.55, 0.5, 4, 1, 3, false, None),
             pt("Two Feel", 0.35, 0.4, 0.2, 0, 1, 2, false, None),
             pt("Trading Fours", 0.85, 0.75, 0.9, 3, 1, 4, false, Some(2)),
+        ],
+    },
+    Style {
+        genre: "Grunge",
+        drummer: "Julius",
+        tag: "Arena Grunge",
+        blurb: "Loud, tight and relentless. Driving eighth-note kicks, a roaring open hi-hat in the chorus, and long sixteenth-note snare and tom fills.",
+        tempo: 124.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.x.....", "x.....x.x.x.....", "x.x.....x.x...x.", "x..x..x.x.x..x..", "x.xx..x.x.xx..x."],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X..x", "....X..g....X.g.", "..g.X..g.g..X.XX"],
+        hats: ["X.x.X.x.X.x.X.x.", "X.x.X.x.X.x.X.x.", "H.h.H.h.H.h.H.h.", "H.H.H.H.H.H.H.H.", "o.h.o.h.o.h.o.h."],
+        toms: ["F.f.F.f.F.f.F.f.", "F.FfF.FfF.FfF.Ff"],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.95,
+        humanize: 0.42,
+        hat_open: 0.65,
+        kit: 0,
+        big_snare: true,
+        color: [176, 118, 58],
+        presets: [
+            pt("Quiet-Loud Verse", 0.3, 0.35, 0.3, 0, 0, 1, false, Some(1)),
+            pt("Arena Chorus", 0.6, 0.95, 0.6, 2, 3, 4, false, Some(2)),
+            pt("Snare Roll Build", 0.55, 0.75, 0.95, 1, 1, 2, false, Some(1)),
+            pt("Tom Thunder Verse", 0.4, 0.6, 0.4, 1, 0, 1, false, Some(3)),
+            pt("Driving Bridge", 0.75, 0.85, 0.6, 3, 2, 3, false, Some(4)),
+            pt("All-Out Outro", 0.9, 1.0, 1.0, 4, 4, 4, false, Some(2)),
+        ],
+    },
+    Style {
+        genre: "Post-Punk",
+        drummer: "Ansel",
+        tag: "Tribal Post-Punk",
+        blurb: "Cold and hypnotic. A machine-steady kick, sparse hats and a dry, cracking snare, with tribal floor-tom patterns that carry the song instead of the hi-hat.",
+        tempo: 132.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x...x...x...x...", "x.....x.x.......", "x..x..x.x...x...", "x..x..x.x.x.x..x"],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X...", "....X..x....X...", "..x.X..x..x.X.x."],
+        hats: ["x...x...x...x...", "X.x.X.x.X.x.X.x.", "x.x.x.x.x.x.x.x.", "x.o.x.o.x.o.x.o.", "XxxxXxxxXxxxXxxx"],
+        toms: ["F..fF..fF..fF..f", "T.tFf.F.T.tFf.F."],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.35,
+        humanize: 0.28,
+        hat_open: 0.4,
+        kit: 0,
+        big_snare: false,
+        color: [104, 140, 128],
+        presets: [
+            pt("Tribal Verse", 0.4, 0.55, 0.25, 0, 0, 1, false, Some(3)),
+            pt("Disco-Hat Chorus", 0.55, 0.8, 0.35, 2, 3, 1, false, Some(1)),
+            pt("Cold Verse", 0.25, 0.4, 0.15, 0, 2, 0, false, Some(0)),
+            pt("Motorik", 0.3, 0.55, 0.1, 1, 1, 0, false, Some(0)),
+            pt("Tom Storm Bridge", 0.6, 0.85, 0.5, 3, 1, 2, false, Some(4)),
+            pt("Wall of Noise", 0.8, 1.0, 0.7, 4, 4, 3, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Arena Rock",
+        drummer: "Oliver",
+        tag: "Arena Rock Showman",
+        blurb: "All energy and all flash. Busy sixteenth-note hats with open-hat barks, a snappy snare full of ghost notes, disco hats in the build-ups, and huge descending tom fills.",
+        tempo: 138.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x......xx.x.....", "x.x...x.x.x.....", "x..x..x.x.xx..x.", "x.xx.xx.x.xx.x.x"],
+        snares: ["....X.......X...", "....X..g....X...", "....X..g.g..X..g", ".g..X..g.g..X.gX", ".g..X.gg.g..X.gX"],
+        hats: ["X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "x.o.x.o.x.o.x.o.", "XxxoXxxxXxxoXxxx", "XxoxXxoxXxoxXxox"],
+        toms: ["T.t.M.m.F.f.F.f.", "F.FfT.MmF.FfT.Mm"],
+        perc: PercKind::Cowbell,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 1.0,
+        humanize: 0.45,
+        hat_open: 0.15,
+        kit: 0,
+        big_snare: false,
+        color: [204, 92, 70],
+        presets: [
+            pt("Hi-Hat Verse", 0.45, 0.5, 0.4, 1, 1, 1, false, Some(1)),
+            pt("Stadium Chorus", 0.65, 0.95, 0.7, 2, 3, 4, false, Some(2)),
+            pt("Disco Pre-Chorus", 0.55, 0.7, 0.6, 2, 2, 2, false, Some(1)),
+            pt("Tom Cascade", 0.6, 0.75, 0.8, 1, 1, 2, false, Some(3)),
+            pt("Showboat Bridge", 0.85, 0.9, 0.95, 3, 3, 3, false, Some(4)),
+            pt("Everything Outro", 0.95, 1.0, 1.0, 4, 4, 4, true, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Indie Rock",
+        drummer: "Hollis",
+        tag: "Lo-Fi Basement Indie",
+        blurb: "Recorded-in-the-basement loose. Simple, swinging-on-the-edge beats, a bashed tambourine, and fills that nearly fall apart but never quite do. Two-minute songs, all hooks.",
+        tempo: 126.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x.......x.x.....", "x.x.....x.x.....", "x..x..x.x.......", "x.x..x..x.x..x.."],
+        snares: ["....X.......X...", "....X.......X...", "....X.......X..x", "....X..x....X...", ".x..X.x.....X.xx"],
+        hats: ["x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "H.h.H.h.H.h.H.h.", "XxxxXxxxXxxxXxxx", "o.x.o.x.o.x.o.x."],
+        toms: ["F.f.F.f.F.f.F.f.", "F.FfF.F.F.FfF.F."],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.45,
+        humanize: 0.72,
+        hat_open: 0.5,
+        kit: 0,
+        big_snare: false,
+        color: [170, 150, 110],
+        presets: [
+            pt("Basement Verse", 0.3, 0.4, 0.3, 0, 0, 1, false, None),
+            pt("Fuzz Chorus", 0.5, 0.85, 0.5, 2, 2, 3, false, None),
+            pt("Two-Minute Anthem", 0.55, 0.9, 0.55, 1, 3, 4, true, None),
+            pt("Tambourine Bridge", 0.35, 0.55, 0.3, 1, 1, 1, true, None),
+            pt("Floor Tom Ramble", 0.45, 0.6, 0.5, 1, 0, 1, false, Some(3)),
+            pt("Cassette Outro", 0.7, 1.0, 0.9, 4, 4, 4, true, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Indie Rock",
+        drummer: "Ezra",
+        tag: "Math Rock & Midwest Emo",
+        blurb: "Twisting and precise. Syncopated kicks that follow the guitar riff, accents in odd places, tom spirals, and huge cathartic swells. Great in 7/8 and 5/4.",
+        tempo: 150.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x.....x...x.....", "x..x....x.x..x..", "x.x..x...xx..x..", "xx..x.x..x.xx.x."],
+        snares: ["....X.......X...", "....X.....X.....", "...X....X...X...", "..g.X..g..gX..g.", "g.X.g.XgX.g.X.gX"],
+        hats: ["x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "X.xxX.x.XxX.x.xX", "XxxxXxxxXxxxXxxx", "X.o.X.x.o.X.x.o."],
+        toms: ["T.m.F.T.m.F.T.m.", "TtMmFfTtMmFfTtMm"],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.85,
+        humanize: 0.35,
+        hat_open: 0.3,
+        kit: 0,
+        big_snare: false,
+        color: [96, 150, 190],
+        presets: [
+            pt("Twinkly Verse", 0.35, 0.4, 0.35, 0, 1, 1, false, None),
+            pt("Big Emo Chorus", 0.6, 0.95, 0.6, 2, 3, 4, false, Some(2)),
+            pt("Odd-Accent Riff", 0.65, 0.7, 0.5, 3, 2, 2, false, Some(1)),
+            pt("Tom Spiral", 0.6, 0.75, 0.7, 2, 1, 2, false, Some(3)),
+            pt("Math Breakdown", 0.85, 0.85, 0.8, 4, 4, 3, false, Some(4)),
+            pt("Cathartic Outro", 0.9, 1.0, 1.0, 4, 3, 4, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Rock",
+        drummer: "Rufus",
+        tag: "70s Blues-Rock Shuffle",
+        blurb: "Big, heavy and swinging. A rolling triplet shuffle, a fat backbeat, cowbell when the riff calls for it, and long tom-thunder fills between the verses.",
+        tempo: 108.0,
+        swing: 0.55,
+        swing16: false,
+        kicks: ["x.......x.......", "x.....x.x.......", "x.....x.x.x.....", "x..x..x.x.....x.", "x.xx..x.x.xx..x."],
+        snares: ["....X.......X...", "....X.......X...", "....X..g....X...", "..g.X..g..g.X...", "..g.X.gg..g.X.gX"],
+        hats: ["x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "H.h.H.h.H.h.H.h.", "X.o.X.o.X.o.X.o.", "o.o.o.o.o.o.o.o."],
+        toms: ["F.f.F.fFF.f.F.f.", "F.FfM.MmF.FfT.Tt"],
+        perc: PercKind::Cowbell,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.7,
+        humanize: 0.5,
+        hat_open: 0.5,
+        kit: 0,
+        big_snare: true,
+        color: [186, 120, 90],
+        presets: [
+            pt("Shuffle Verse", 0.35, 0.5, 0.35, 0, 1, 1, false, None),
+            pt("Big Riff Chorus", 0.6, 0.9, 0.6, 2, 3, 4, false, None),
+            pt("Half-Time Blues", 0.3, 0.6, 0.4, 0, 2, 2, false, Some(1)),
+            pt("Cowbell Boogie", 0.55, 0.75, 0.5, 2, 1, 2, true, None),
+            pt("Tom Thunder Solo", 0.8, 0.9, 0.95, 3, 2, 3, false, Some(4)),
+            pt("Jam Outro", 0.85, 1.0, 1.0, 4, 4, 4, true, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Rock",
+        drummer: "Wade",
+        tag: "Surf & Garage Stomp",
+        blurb: "Reverb-drenched and wild. Rumbling floor-tom surf beats, four-on-the-snare stomps, tambourine on everything, and frantic garage freakouts.",
+        tempo: 160.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x...x...x...x...", "x.x.x...x.x.x...", "x...x.x.x...x.x.", "x.x.x.x.x.x.x.x."],
+        snares: ["....X.......X...", "X...X...X...X...", "....X..x....X..x", "..x.X.....x.X...", "x.x.X.x.x.x.X.x."],
+        hats: ["x.x.x.x.x.x.x.x.", "X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "x.o.x.o.x.o.x.o.", "o.o.o.o.o.o.o.o."],
+        toms: ["F.f.F.fFF.f.F.fF", "FfFfTtTtFfFfMmMm"],
+        perc: PercKind::Tambourine,
+        perc_default: true,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.6,
+        humanize: 0.55,
+        hat_open: 0.4,
+        kit: 0,
+        big_snare: false,
+        color: [80, 170, 170],
+        presets: [
+            pt("Surf Verse", 0.4, 0.55, 0.4, 0, 1, 1, true, Some(3)),
+            pt("Tom Rumble Chorus", 0.6, 0.85, 0.6, 2, 2, 3, true, Some(4)),
+            pt("Stomp Verse", 0.3, 0.6, 0.3, 1, 0, 1, true, None),
+            pt("Go-Go Pre-Chorus", 0.55, 0.7, 0.5, 2, 3, 2, true, None),
+            pt("Wipeout Bridge", 0.75, 0.9, 0.9, 3, 2, 3, false, Some(4)),
+            pt("Garage Freakout", 0.9, 1.0, 1.0, 4, 4, 4, true, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Stoner & Doom",
+        drummer: "Clay",
+        tag: "Desert Stoner Groove",
+        blurb: "Slow, fuzzed-out and enormous. Half-time crawls, washy open hats and ride, floor-tom rituals, and heavy grooves that lock onto the riff and never let go.",
+        tempo: 92.0,
+        swing: 0.08,
+        swing16: false,
+        kicks: ["x...............", "x.......x.......", "x.....x.x.......", "x..x..x...x.....", "x.xx..x.x..x.x.."],
+        snares: ["........X.......", "....X.......X...", "....X.......X...", "....X......gX...", "..g.X..g....X.gX"],
+        hats: ["o...o...o...o...", "H.h.H.h.H.h.H.h.", "o.h.o.h.o.h.o.h.", "H.H.H.H.H.H.H.H.", "o.o.o.o.o.o.o.o."],
+        toms: ["F.......F...F...", "F.F.FfF.F.FfF.Ff"],
+        perc: PercKind::Tambourine,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.6,
+        humanize: 0.55,
+        hat_open: 0.7,
+        kit: 0,
+        big_snare: true,
+        color: [150, 110, 70],
+        presets: [
+            pt("Doom Crawl", 0.2, 0.6, 0.3, 0, 0, 2, false, None),
+            pt("Fuzz Riff Groove", 0.5, 0.85, 0.5, 2, 2, 3, false, None),
+            pt("Desert Highway", 0.45, 0.7, 0.4, 1, 1, 2, false, Some(1)),
+            pt("Floor Tom Ritual", 0.4, 0.7, 0.4, 0, 0, 1, false, Some(3)),
+            pt("Heavy Jam", 0.75, 0.95, 0.8, 3, 4, 4, false, Some(4)),
+            pt("Stoned Outro", 0.85, 1.0, 1.0, 4, 4, 4, false, Some(2)),
+        ],
+    },
+    Style {
+        genre: "Alternative",
+        drummer: "Nell",
+        tag: "Baggy Britpop",
+        blurb: "Swaggering and danceable. A shuffling sixteenth-note baggy groove with a shaker on top, open-hat lifts into the chorus, and big sing-along anthem beats.",
+        tempo: 104.0,
+        swing: 0.3,
+        swing16: true,
+        kicks: ["x.......x.......", "x......xx.......", "x..x...xx.x.....", "x..x..x.x..x....", "x.xx..xxx..x..x."],
+        snares: ["....X.......X...", "....X.......X...", "....X..g....X.g.", "..g.X..g.g..X.g.", "g.g.X.gg.g.gX.gg"],
+        hats: ["x.x.x.x.x.x.x.x.", "XxxxXxxxXxxxXxxx", "XxoxXxoxXxoxXxox", "x.o.x.o.x.o.x.o.", "XxxoXxxoXxxoXxxo"],
+        toms: ["", ""],
+        perc: PercKind::Shaker,
+        perc_default: true,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 0.45,
+        humanize: 0.45,
+        hat_open: 0.45,
+        kit: 0,
+        big_snare: false,
+        color: [200, 150, 180],
+        presets: [
+            pt("Baggy Verse", 0.45, 0.5, 0.3, 1, 1, 1, true, None),
+            pt("Anthem Chorus", 0.55, 0.9, 0.55, 2, 3, 4, true, None),
+            pt("Shaker Groove", 0.35, 0.45, 0.25, 1, 2, 0, true, None),
+            pt("Indie Disco", 0.6, 0.75, 0.4, 2, 3, 2, true, None),
+            pt("Big Britpop Bridge", 0.65, 0.85, 0.7, 3, 3, 3, false, Some(2)),
+            pt("Sing-Along Outro", 0.8, 1.0, 0.9, 4, 4, 4, true, Some(2)),
         ],
     },
 ];
@@ -964,30 +1316,88 @@ pub enum Meter {
     Four,
     Three,
     SixEight,
+    // added in 0.7 (after the first three, so saved songs still load)
+    Two,
+    FiveFour,
+    SevenFour,
+    SevenEight,
+    NineEight,
+    TwelveEight,
 }
 
 impl Meter {
-    pub const ALL: [Meter; 3] = [Meter::Four, Meter::Three, Meter::SixEight];
+    pub const ALL: [Meter; 9] = [
+        Meter::Four,
+        Meter::Three,
+        Meter::Two,
+        Meter::FiveFour,
+        Meter::SevenFour,
+        Meter::SixEight,
+        Meter::SevenEight,
+        Meter::NineEight,
+        Meter::TwelveEight,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Meter::Four => "4/4",
             Meter::Three => "3/4",
             Meter::SixEight => "6/8",
+            Meter::Two => "2/4",
+            Meter::FiveFour => "5/4",
+            Meter::SevenFour => "7/4",
+            Meter::SevenEight => "7/8",
+            Meter::NineEight => "9/8",
+            Meter::TwelveEight => "12/8",
+        }
+    }
+    /// What the meter is for, shown when picking one.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Meter::Four => "Most rock, pop, funk and hip hop",
+            Meter::Three => "Waltzes and 3/4 ballads",
+            Meter::Two => "Marches, polka, fast two-beat country",
+            Meter::FiveFour => "Odd-time: a 4/4 bar plus one beat",
+            Meter::SevenFour => "Odd-time: a 4/4 bar plus a 3/4 bar",
+            Meter::SixEight => "Two lilting pulses of three",
+            Meter::SevenEight => "Odd-time, felt 2+2+3",
+            Meter::NineEight => "Three lilting pulses of three",
+            Meter::TwelveEight => "Slow blues, soul ballads, shuffles",
         }
     }
     /// 16th notes per bar.
     pub fn steps(self) -> usize {
         match self {
-            Meter::Four => 16,
+            Meter::Two => 8,
             Meter::Three | Meter::SixEight => 12,
+            Meter::SevenEight => 14,
+            Meter::Four => 16,
+            Meter::NineEight => 18,
+            Meter::FiveFour => 20,
+            Meter::TwelveEight => 24,
+            Meter::SevenFour => 28,
         }
     }
     pub fn bar_ticks(self) -> u32 {
         self.steps() as u32 * STEP
     }
+    /// Counted in eighth notes (and felt in dotted quarters): 6/8, 9/8, 12/8.
+    pub fn compound(self) -> bool {
+        matches!(self, Meter::SixEight | Meter::NineEight | Meter::TwelveEight)
+    }
+    /// The bottom number is 8: the beat counter counts eighths.
+    pub fn eighths(self) -> bool {
+        self.compound() || self == Meter::SevenEight
+    }
     /// 16ths per felt beat: a quarter note, or a dotted quarter in 6/8.
     pub fn group(self) -> usize {
-        if self == Meter::SixEight { 6 } else { 4 }
+        if self.compound() { 6 } else { 4 }
+    }
+    /// Where each felt beat starts (7/8's last beat is a long one: 2+2+3).
+    pub fn pulses(self) -> Vec<usize> {
+        if self == Meter::SevenEight {
+            return vec![0, 4, 8];
+        }
+        (0..self.steps()).step_by(self.group()).collect()
     }
     /// Where the backbeat (snare) lands.
     pub fn backbeats(self) -> &'static [usize] {
@@ -995,14 +1405,20 @@ impl Meter {
             Meter::Four => &[4, 12],
             Meter::Three => &[8],
             Meter::SixEight => &[6],
+            Meter::Two => &[4],
+            Meter::FiveFour => &[4, 12],
+            Meter::SevenFour => &[4, 12, 24],
+            Meter::SevenEight => &[4, 12],
+            Meter::NineEight => &[6],
+            Meter::TwelveEight => &[6, 18],
         }
     }
-    /// Steps a count-in click lands on.
-    pub fn clicks(self) -> &'static [usize] {
+    /// Steps a count-in click lands on: every beat, every eighth in 6/8 and
+    /// 7/8, the dotted-quarter pulses in the longer compound bars.
+    pub fn clicks(self) -> Vec<usize> {
         match self {
-            Meter::Four => &[0, 4, 8, 12],
-            Meter::Three => &[0, 4, 8],
-            Meter::SixEight => &[0, 2, 4, 6, 8, 10],
+            Meter::SixEight | Meter::SevenEight => (0..self.steps()).step_by(2).collect(),
+            _ => self.pulses(),
         }
     }
     /// MIDI time-signature numerator and denominator power of two.
@@ -1011,8 +1427,29 @@ impl Meter {
             Meter::Four => (4, 2),
             Meter::Three => (3, 2),
             Meter::SixEight => (6, 3),
+            Meter::Two => (2, 2),
+            Meter::FiveFour => (5, 2),
+            Meter::SevenFour => (7, 2),
+            Meter::SevenEight => (7, 3),
+            Meter::NineEight => (9, 3),
+            Meter::TwelveEight => (12, 3),
         }
     }
+    /// MIDI clocks per metronome click: a quarter, or a dotted quarter.
+    pub fn midi_click(self) -> u8 {
+        if self.compound() { 36 } else { 24 }
+    }
+}
+
+/// A pattern string of `n` steps with these letters at these steps.
+fn pat(n: usize, hits: &[(usize, u8)]) -> String {
+    let mut v = vec![b'.'; n];
+    for &(i, c) in hits {
+        if i < n {
+            v[i] = c;
+        }
+    }
+    String::from_utf8(v).unwrap()
 }
 
 /// Kick, snare and hi-hat patterns for one bar in this meter. 4/4 uses the
@@ -1052,6 +1489,87 @@ fn meter_patterns(style: &Style, meter: Meter, ki: usize, kv: usize, hi: usize) 
             let sn = ["......X.....", "......X.....", "......X...g.", "..g...X...g.", "..g...X.g.g."][ki.min(4)];
             let h = ["X.x.x.X.x.x.", "X.x.x.X.x.x.", "X.x.x.X.x.o.", "X.xxx.X.xxx.", "XxxxxxXxxxxo"][hi.min(4)];
             (k.into(), sn.into(), h.into())
+        }
+        Meter::Two => {
+            // the first half of their 4/4 groove: kick on 1, snare on 2
+            let (k, sn, h) = meter_patterns(style, Meter::Four, ki, kv, hi);
+            (k[..8].to_string(), sn[..8].to_string(), h[..8].to_string())
+        }
+        Meter::FiveFour => {
+            // their 4/4 bar, then a fifth beat: a kick (busier players add a
+            // pickup into the next bar) and the hats keep going
+            let (k, sn, h) = meter_patterns(style, Meter::Four, ki, kv, hi);
+            let k5 = ["....", "x...", "x...", "x.x.", "x.xx"][kv.min(4)];
+            let s5 = ["....", "....", "..g.", "..g.", ".g.g"][ki.min(4)];
+            (k + k5, sn + s5, h.clone() + &h[..4])
+        }
+        Meter::SevenFour => {
+            // a 4/4 bar and a 3/4 bar back to back
+            let (k4, s4, h4) = meter_patterns(style, Meter::Four, ki, kv, hi);
+            let (k3, s3, h3) = meter_patterns(style, Meter::Three, ki, kv, hi);
+            (k4 + &k3, s4 + &s3, h4 + &h3)
+        }
+        Meter::SevenEight => {
+            // 2+2+3: kick on the first and third pulse, snare on the second
+            // and on the last eighth of the long pulse
+            let k = [
+                pat(14, &[(0, b'x'), (8, b'x')]),
+                pat(14, &[(0, b'x'), (8, b'x'), (10, b'x')]),
+                pat(14, &[(0, b'x'), (6, b'x'), (8, b'x')]),
+                pat(14, &[(0, b'x'), (2, b'x'), (8, b'x'), (10, b'x')]),
+                pat(14, &[(0, b'x'), (2, b'x'), (6, b'x'), (8, b'x'), (10, b'x')]),
+            ][kv.min(4)]
+            .clone();
+            let mut sn = vec![(4, b'X'), (12, b'X')];
+            if ki >= 2 {
+                sn.push((7, b'g'));
+            }
+            if ki >= 3 {
+                sn.extend([(2, b'g'), (10, b'g')]);
+            }
+            let h = match hi {
+                0 | 1 => pat(14, &[(0, b'X'), (2, b'x'), (4, b'X'), (6, b'x'), (8, b'X'), (10, b'x'), (12, b'x')]),
+                2 => pat(14, &[(0, b'X'), (2, b'x'), (4, b'X'), (6, b'x'), (8, b'X'), (10, b'x'), (12, b'o')]),
+                _ => (0..14).map(|i| if [0, 4, 8].contains(&i) { 'X' } else { 'x' }).collect(),
+            };
+            (k, pat(14, &sn), h)
+        }
+        Meter::NineEight => {
+            // three dotted-quarter pulses: kick, snare, kick
+            let mut k = vec![(0, b'x'), (12, b'x')];
+            if kv >= 2 {
+                k.push((16, b'x'));
+            }
+            if kv >= 3 {
+                k.push((4, b'x'));
+            }
+            let mut sn = vec![(6, b'X')];
+            if ki >= 2 {
+                sn.push((10, b'g'));
+            }
+            if ki >= 3 {
+                sn.extend([(2, b'g'), (16, b'g')]);
+            }
+            let h: String = (0..18)
+                .map(|i| match (i % 6, hi) {
+                    (0, _) => 'X',
+                    (_, 4) => 'x',
+                    (o, 3) if o % 2 == 0 || o == 3 => 'x',
+                    (o, _) if o % 2 == 0 => 'x',
+                    _ => '.',
+                })
+                .collect();
+            (pat(18, &k), pat(18, &sn), h)
+        }
+        Meter::TwelveEight => {
+            // four dotted-quarter pulses, the backbeat on 2 and 4: their 6/8
+            // groove twice, the second time with a pickup into the next bar
+            let (k, sn, h) = meter_patterns(style, Meter::SixEight, ki, kv, hi);
+            let mut k2 = k.clone().into_bytes();
+            if kv >= 1 {
+                k2[10] = b'x';
+            }
+            (k.clone() + std::str::from_utf8(&k2).unwrap(), sn.clone() + &sn, h.clone() + &h)
         }
     }
 }
@@ -1338,7 +1856,20 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
     }
 
     // Toms groove (higher settings)
-    if perf.toms.on && perf.toms.var >= 3 {
+    let own_toms = if perf.toms.on && perf.toms.var >= 3 { style.toms[(perf.toms.var as usize - 3).min(1)] } else { "" };
+    if !own_toms.is_empty() {
+        for s in 0..stop.min(n) {
+            let c = ch(own_toms, s);
+            let piece = match c.to_ascii_lowercase() {
+                b'f' => Piece::TomFloor,
+                b'm' => Piece::TomMid,
+                b't' => Piece::TomHigh,
+                _ => continue,
+            };
+            let v = if c.is_ascii_uppercase() { 104.0 } else { 78.0 };
+            b.hit(s, piece, (v + rng.pm() * 5.0) * loud_scale);
+        }
+    } else if perf.toms.on && perf.toms.var >= 3 {
         for s in 0..stop.min(n) {
             let on = if perf.toms.var == 3 { s % 4 == 2 } else { s % 2 == 0 && s % 4 != 0 };
             if on && rng.chance(0.4 + cx * 0.5) {
@@ -1557,7 +2088,7 @@ fn smooth(seed: u64, pos: f32, period: f32) -> f32 {
 
 /// Drummers who reach for a china cymbal on big accents.
 fn china_style(style: &Style) -> bool {
-    matches!(style.genre, "Grunge" | "Punk" | "Post-Punk" | "Alternative") || (style.genre == "Rock" && style.big_snare)
+    matches!(style.genre, "Grunge" | "Punk" | "Post-Punk" | "Alternative" | "Arena Rock") || (style.genre == "Rock" && style.big_snare)
 }
 
 /// Which hand a piece needs (None = a foot, or an overdubbed percussion part).
@@ -1584,7 +2115,12 @@ fn pocket_group(p: Piece) -> Option<usize> {
 /// The 16th of a 4/4 bar whose measured pocket a step uses. Other meters
 /// borrow beat two's subdivisions (a backbeat with its "e & a").
 fn pocket_pos(meter: Meter, s: usize) -> usize {
-    if meter == Meter::Four { s % 16 } else if s % 4 == 0 { if s == 0 { 0 } else { 4 } } else { 4 + s % 4 }
+    match meter {
+        // bars built from 4/4 bars keep the 4/4 pocket
+        Meter::Four | Meter::Two | Meter::FiveFour | Meter::SevenFour => s % 16,
+        _ if s % 4 == 0 => if s == 0 { 0 } else { 4 },
+        _ => 4 + s % 4,
+    }
 }
 
 fn hand(p: Piece) -> Option<u8> {
@@ -1678,8 +2214,9 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 let mut b = Bar { out: &mut hits };
                 if bar == 0 && perf.count_in {
                     // four stick clicks before the band comes in
-                    for &s in meter.clicks() {
-                        b.hit(s, Piece::SideStick, if s % g == 0 { 100.0 } else { 80.0 });
+                    let pulses = meter.pulses();
+                    for s in meter.clicks() {
+                        b.hit(s, Piece::SideStick, if pulses.contains(&s) { 100.0 } else { 80.0 });
                     }
                 } else if last && perf.ending == Ending::Stop {
                     // band stop: one big hit on the downbeat, then silence
@@ -1722,7 +2259,7 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 let off = if off < 0 { off as f32 * tempo / 116.0 } else { off as f32 };
                 let mut t = (bar_tick + s * STEP) as f32 + off;
                 // 6/8 already lilts in threes; swing only straight meters
-                let swung = meter != Meter::SixEight && if style.swing16 { s % 2 == 1 } else { s % 4 == 2 };
+                let swung = !meter.compound() && if style.swing16 { s % 2 == 1 } else { s % 4 == 2 };
                 if swung {
                     t += perf.swing * if style.swing16 { 40.0 } else { 80.0 };
                 }
@@ -1787,7 +2324,7 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 if s == 0 && bar % 4 == 0 {
                     v *= 1.06;
                 }
-                if meter == Meter::SixEight && matches!(piece, Piece::HatClosed | Piece::HatHalf | Piece::Ride) && !s.is_multiple_of(6) {
+                if meter.compound() && matches!(piece, Piece::HatClosed | Piece::HatHalf | Piece::Ride) && !s.is_multiple_of(6) {
                     v *= 0.86; // lean on the two big pulses of the bar
                 }
                 let half = (n / 2) as u32;
@@ -1992,6 +2529,49 @@ mod tests {
     }
 
     /// Chinas only from the heavy drummers; splashes only land fills in quieter sections.
+    #[test]
+    fn every_meter_pattern_is_one_bar_long() {
+        for st in STYLES {
+            for m in Meter::ALL {
+                for v in 0..5 {
+                    let (k, sn, h) = meter_patterns(st, m, v, v, v);
+                    for (what, p) in [("kick", &k), ("snare", &sn), ("hat", &h)] {
+                        assert_eq!(p.len(), m.steps(), "{} {} {what} v{v}: {p}", st.drummer, m.label());
+                    }
+                    // meters built from the drummer's own 4/4 bar keep its
+                    // snare wherever they put it (punk on the "&"s, ...)
+                    let own = matches!(m, Meter::Four | Meter::Two | Meter::FiveFour | Meter::SevenFour | Meter::Three);
+                    for &b in m.backbeats().iter().filter(|_| !own) {
+                        assert!(b < m.steps() && sn.as_bytes()[b] == b'X', "{} {} v{v}: no backbeat at {b} in {sn}", st.drummer, m.label());
+                    }
+                }
+            }
+            assert!(m_pulses_ok());
+        }
+        fn m_pulses_ok() -> bool {
+            Meter::ALL.iter().all(|m| m.pulses().iter().all(|&p| p < m.steps()) && m.clicks().iter().all(|&c| c < m.steps()))
+        }
+    }
+
+    #[test]
+    fn own_tom_grooves_are_one_bar() {
+        for st in STYLES {
+            for t in st.toms.iter().filter(|t| !t.is_empty()) {
+                assert_eq!(t.len(), 16, "{} toms {t}", st.drummer);
+                assert!(t.bytes().all(|c| b"FfMmTt.".contains(&c)), "{} toms {t}", st.drummer);
+            }
+        }
+        assert!(STYLES.iter().any(|s| s.drummer == "Julius" && s.genre == "Grunge"));
+        assert!(STYLES.iter().any(|s| s.drummer == "Ansel" && s.genre == "Post-Punk"));
+        assert!(STYLES.iter().any(|s| s.drummer == "Oliver" && s.genre == "Arena Rock"));
+        for g in GENRES {
+            assert!(STYLES.iter().any(|s| s.genre == g), "no drummer plays {g}");
+        }
+        for (i, a) in STYLES.iter().enumerate() {
+            assert!(STYLES[..i].iter().all(|b| b.drummer != a.drummer), "two drummers called {}", a.drummer);
+        }
+    }
+
     #[test]
     fn every_genre_has_a_measured_pocket() {
         for g in GENRES {
