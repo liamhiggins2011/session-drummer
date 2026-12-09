@@ -77,10 +77,11 @@ packaging/build-mac.sh                                   # Mac zip, cross-built 
 
 ## How it was made
 
-I built this with Claude, an AI coding assistant. I came up with the idea, the drummers and the sound I wanted, and tested it as I went. Claude wrote most of the code. The grooves are original and weren't copied from any other product.
+I built this with Claude, an AI coding assistant. I came up with the idea, the drummers and the sound I wanted, and tested it as I went. Claude wrote most of the code. The grooves are original and weren't copied from any other product; the way each hit leans ahead of or behind the beat is measured from real drummers in the Groove MIDI Dataset.
 
 ## Credits and license
 
 - Drum recordings: Salamander Drumkit by Alexander Holm, licensed CC BY-SA 3.0. The sample files stay under that license (see `assets/kit/CREDITS.txt`).
+- Timing and accent feel: measured from the [Groove MIDI Dataset](https://magenta.tensorflow.org/datasets/groove) (Jon Gillick, Adam Roberts, Jesse Engel, Mohammad Norouzi, David Bamman; Google Magenta), licensed CC BY 4.0. `tools/gmd_pockets.py` turns it into `src/pocket.rs`.
 - Plug-in framework: [nih-plug](https://github.com/robbert-vdh/nih-plug). GUI: [egui](https://github.com/emilk/egui).
 - Session Drummer is licensed GPL-3.0-or-later.

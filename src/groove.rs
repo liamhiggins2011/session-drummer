@@ -1561,6 +1561,32 @@ fn china_style(style: &Style) -> bool {
 }
 
 /// Which hand a piece needs (None = a foot, or an overdubbed percussion part).
+#[path = "pocket.rs"]
+mod pocket;
+
+fn pocket_for(genre: &str) -> &'static pocket::Pocket {
+    pocket::POCKETS.iter().find(|p| p.genre == genre).unwrap_or(&pocket::POCKETS[0])
+}
+
+/// Which measured limb a piece is played like.
+fn pocket_group(p: Piece) -> Option<usize> {
+    Some(match p {
+        Piece::Kick => 0,
+        Piece::Snare | Piece::SideStick | Piece::Clap => 1,
+        Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::HatPedal => 2,
+        Piece::Ride | Piece::RideBell => 3,
+        Piece::TomHigh | Piece::TomMid | Piece::TomFloor => 4,
+        Piece::Crash | Piece::China | Piece::Splash => 5,
+        _ => return None,
+    })
+}
+
+/// The 16th of a 4/4 bar whose measured pocket a step uses. Other meters
+/// borrow beat two's subdivisions (a backbeat with its "e & a").
+fn pocket_pos(meter: Meter, s: usize) -> usize {
+    if meter == Meter::Four { s % 16 } else if s % 4 == 0 { if s == 0 { 0 } else { 4 } } else { 4 + s % 4 }
+}
+
 fn hand(p: Piece) -> Option<u8> {
     Some(match p {
         Piece::Crash | Piece::China | Piece::Splash => 0,
@@ -1608,6 +1634,8 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
     let tempo = tempo.clamp(30.0, 300.0);
     let mut evs = Vec::new();
     let mut start = 0u32;
+    let pk = pocket_for(style.genre);
+    let ms_ticks = tempo * PPQ as f32 / 60_000.0;
     // the drummer's identity seeds their personal pocket and drift
     let who = style.drummer.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     for (si, sec) in sections.iter().enumerate() {
@@ -1709,15 +1737,15 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                     "Punk" => -5.0,
                     _ => (perf.loudness - 0.5) * 8.0,
                 } * feel0;
-                // A real drummer's pocket: hats ride a touch ahead, the backbeat
-                // sits a touch behind, and nothing lands exactly on the grid.
+                // A real drummer's pocket, measured from the Groove MIDI
+                // Dataset: where each limb sits against the grid on each 16th
+                // of the bar (hats a touch ahead, backbeat behind, ...).
                 let feel = perf.humanize.max(0.15);
-                t += match piece {
-                    Piece::Snare | Piece::Clap | Piece::SideStick if s.is_multiple_of(4) => 5.0 * feel,
-                    Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::Ride => -2.5 * feel,
-                    Piece::Kick => 1.0 * feel,
-                    _ => 0.0,
-                };
+                let pg = pocket_group(piece);
+                let pos = pocket_pos(meter, s as usize);
+                if let Some(g) = pg {
+                    t += pk.off_ms[g][pos] * ms_ticks * (feel * 2.0).min(1.5);
+                }
                 // Each drummer's own pocket: the same small lean on each 16th
                 // of the beat, bar after bar (that's what a groove is).
                 let gpos = (bar_tick / STEP + s) as f32;
@@ -1727,7 +1755,13 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 // The internal clock drifts slowly ahead and behind and all
                 // four limbs move with it; then each hit is a hair off.
                 t += (smooth(who, gpos, 6.0) * 0.6 + smooth(who ^ 0xA5, gpos, 40.0)) * 16.0 * perf.humanize;
-                t += (rng.pm() + rng.pm()) * 0.5 * perf.humanize * 5.0;
+                // ...then each hit is a hair off, by as much as real players
+                // in this genre are (their measured hit-to-hit spread).
+                let spread = pg.map(|g| pk.sd_ms[g]).unwrap_or(9.0) * ms_ticks;
+                // (seeded by the stroke, so a flam's grace note moves with its main note)
+                let key = gpos as i64 * 32 + piece.idx() as i64;
+                let jit = hash_pm(sec.seed ^ 0x51, key) + hash_pm(sec.seed ^ 0x52, key) + hash_pm(sec.seed ^ 0x53, key);
+                t += jit * spread * 0.7 * (0.15 + 0.85 * perf.humanize);
                 // dynamics: hats breathe across the bar, phrases lean into the
                 // downbeat, and the last bar builds toward the next section
                 let mut v = vel;
@@ -1737,11 +1771,10 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                     // with the overall touch rising and falling over a few bars
                     v *= 1.0 + 0.05 * dynr * hash_pm(who ^ 7, (s % 4) as i64);
                     v *= 1.0 + 0.08 * dynr * smooth(who ^ 0x33, gpos, 24.0);
-                    if !s.is_multiple_of(4) && s.is_multiple_of(2) {
-                        v *= 0.84;
-                    } else if s % 2 == 1 {
-                        v *= 0.7; // the "e" and "a" are lighter taps between the strokes
-                    }
+                    // the accent shape real stick hands play across the bar
+                    // (Groove MIDI Dataset): lighter "e"s and "a"s, a lean on 1 and 3
+                    let g = pg.unwrap_or(2);
+                    v *= 1.0 + (pk.vel[g][pos] - 1.0) * (0.85 * dynr).min(1.2);
                 }
                 if piece == Piece::Kick && !(s as usize).is_multiple_of(g) {
                     // syncopated kicks are lighter than the ones on the beat
@@ -1959,6 +1992,18 @@ mod tests {
     }
 
     /// Chinas only from the heavy drummers; splashes only land fills in quieter sections.
+    #[test]
+    fn every_genre_has_a_measured_pocket() {
+        for g in GENRES {
+            assert!(pocket::POCKETS.iter().any(|p| p.genre == g), "{g} has no pocket");
+        }
+        // what the recordings say about a rock drummer: the hats lead the
+        // snare's backbeat, and the "e" of a beat is lighter than the beat
+        let rock = pocket_for("Rock");
+        assert!(rock.off_ms[2][4] < rock.off_ms[1][4]);
+        assert!(rock.vel[2][1] < rock.vel[2][0]);
+    }
+
     #[test]
     fn china_and_splash() {
         let mut chinas = 0;
