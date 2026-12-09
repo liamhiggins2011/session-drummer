@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-09
 
 ### New
 - **Describe the sound.** A "Describe the sound…" button above the song opens
