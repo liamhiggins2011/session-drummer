@@ -468,11 +468,16 @@ impl Biquad {
     }
 }
 
-/// The mix engineer's part: kick and snare EQ, then a glue compressor and a
-/// soft limiter on the whole kit so it sits at a record-like level.
+#[path = "airwindows.rs"]
+mod airwindows;
+
+/// The mix engineer's part: kick and snare EQ, then a glue compressor and
+/// Airwindows Tape (saturation, head bump, soft clip) on the whole kit so it
+/// sits at a record-like level.
 #[derive(Default)]
 struct Bus {
     sr: f32,
+    tape: [airwindows::TapeChannel; 2],
     kick: [Biquad; 2],
     snare: [Biquad; 2],
     env: f32,
@@ -488,6 +493,7 @@ impl Bus {
             // snare: body and crack
             self.snare = [Biquad::peak(sr, 210.0, 3.0, 1.0), Biquad::shelf(sr, 5000.0, 3.5, true)];
             self.gain = 1.0;
+            self.tape = [airwindows::TapeChannel::new(sr); 2];
         }
     }
     fn group(&mut self, g: usize, ch: usize, x: f32) -> f32 {
@@ -504,7 +510,7 @@ impl Bus {
         }
     }
     /// Glue compression (4:1 above about -20 dBFS, quick attack, slow
-    /// release), make-up gain, then a soft ceiling just under full scale.
+    /// release), make-up gain, then tape saturation and soft clipping.
     fn master(&mut self, l: f32, r: f32) -> (f32, f32) {
         let x = l.abs().max(r.abs());
         let att = 1.0 - (-1.0 / (0.004 * self.sr)).exp();
@@ -514,9 +520,9 @@ impl Bus {
         let target = if self.env > thr { (thr * (self.env / thr).powf(1.0 / 4.0)) / self.env } else { 1.0 };
         self.gain += (target - self.gain) * 0.02;
         let make_up = 3.6;
-        let ceil = 0.94;
-        let sc = |v: f32| ceil * (v / ceil).tanh();
-        (sc(l * self.gain * make_up), sc(r * self.gain * make_up))
+        // the tape machine rounds off the peaks the compressor lets through
+        let out = 0.95;
+        (self.tape[0].process(l * self.gain * make_up) * out, self.tape[1].process(r * self.gain * make_up) * out)
     }
 }
 
