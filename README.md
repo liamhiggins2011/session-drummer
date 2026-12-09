@@ -17,7 +17,7 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 - Song sections (intro, verse, chorus, bridge, outro) with crash on entry, count-in, fills into the next section and stop endings.
 - A built-in kit of 130 hits from the Salamander Drumkit, with velocity layers and alternate takes so repeated hits don't sound identical.
 - A synth kit with a "sound era" picker from the 60s to the 20s that changes tuning, room, gated reverb and tape.
-- Point it at your own folder of WAV or FLAC drum samples if you'd rather use those.
+- Point it at your own drums if you'd rather use those: a [DrumGizmo](https://drumgizmo.org) kit (its multi-microphone recordings are mixed down to stereo), a [Hydrogen](http://hydrogen-music.org) kit, an SFZ kit, or any folder of WAV, FLAC, AIFF, OGG or MP3 drum samples named by drum.
 
 ![Works in any DAW](promo/daws.png)
 

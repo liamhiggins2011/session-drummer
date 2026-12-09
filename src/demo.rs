@@ -33,7 +33,11 @@ pub fn song_for(st: &Style) -> Vec<Section> {
 
 pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let kit = Arc::new(crate::samples::load_builtin()?);
+    // SESSION_DRUMMER_KIT=<folder> renders with that kit instead of the built-in one
+    let kit = Arc::new(match std::env::var_os("SESSION_DRUMMER_KIT") {
+        Some(d) => crate::samples::load(Path::new(&d))?,
+        None => crate::samples::load_builtin()?,
+    });
     let sr = 44100.0f32;
     for st in STYLES {
         if let Some(o) = only

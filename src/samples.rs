@@ -116,48 +116,71 @@ fn classify(base: &str) -> Option<Piece> {
     })
 }
 
-fn decode(path: &Path, max_secs: f32) -> Option<Sample> {
-    let ext = path.extension()?.to_str()?.to_lowercase();
-    let bytes = std::fs::read(path).ok()?;
-    decode_bytes(&ext, &bytes, max_secs)
+/// A decoded recording before the kit-wide level is applied: stereo, float.
+struct Raw {
+    data: Vec<f32>,
+    sr: f32,
 }
 
-fn decode_bytes(ext: &str, bytes: &[u8], max_secs: f32) -> Option<Sample> {
-    let (mut data, sr, ch) = if ext == "flac" {
-        let mut r = claxon::FlacReader::new(Cursor::new(bytes)).ok()?;
-        let info = r.streaminfo();
-        let shift = info.bits_per_sample as i32 - 16;
-        let max = (max_secs * info.sample_rate as f32) as usize * info.channels as usize;
-        let mut v = Vec::with_capacity(max.min(info.samples.unwrap_or(0) as usize * info.channels as usize));
-        for s in r.samples().take(max) {
-            let s = s.ok()?;
-            v.push(if shift >= 0 { (s >> shift) as i16 } else { (s << -shift) as i16 });
+/// How a multi-microphone recording (DrumGizmo) is mixed down to stereo:
+/// (channel index, left gain, right gain).
+type Mix = Arc<Vec<(usize, f32, f32)>>;
+
+/// Decode any WAV / FLAC / AIFF / OGG / MP3 with Symphonia, at most
+/// `max_secs` long, to stereo (mixed down through `mix` if given).
+fn decode_raw(src: Box<dyn symphonia::core::io::MediaSource>, ext: &str, mix: Option<&Mix>, max_secs: f32) -> Option<Raw> {
+    use symphonia::core::{audio::SampleBuffer, codecs::DecoderOptions, formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint};
+    let mss = MediaSourceStream::new(src, Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension(ext);
+    let probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).ok()?;
+    let mut format = probed.format;
+    let track = format.default_track()?;
+    let tid = track.id;
+    let sr = track.codec_params.sample_rate? as f32;
+    let mut dec = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).ok()?;
+    let max_frames = (max_secs * sr) as usize;
+    let mut data: Vec<f32> = Vec::new();
+    let mut buf: Option<SampleBuffer<f32>> = None;
+    while data.len() / 2 < max_frames {
+        let Ok(packet) = format.next_packet() else { break };
+        if packet.track_id() != tid {
+            continue;
         }
-        (v, info.sample_rate as f32, info.channels as usize)
-    } else if ext == "wav" {
-        let mut r = hound::WavReader::new(Cursor::new(bytes)).ok()?;
-        let spec = r.spec();
-        let max = (max_secs * spec.sample_rate as f32) as usize * spec.channels as usize;
-        let v: Vec<i16> = match spec.sample_format {
-            hound::SampleFormat::Float => r.samples::<f32>().take(max).filter_map(|s| s.ok()).map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect(),
-            hound::SampleFormat::Int => {
-                let shift = spec.bits_per_sample as i32 - 16;
-                r.samples::<i32>().take(max).filter_map(|s| s.ok()).map(|s| if shift >= 0 { (s >> shift) as i16 } else { (s << -shift) as i16 }).collect()
-            }
-        };
-        (v, spec.sample_rate as f32, spec.channels as usize)
-    } else {
-        return None;
-    };
-    // to stereo
-    if ch == 1 {
-        data = data.iter().flat_map(|s| [*s, *s]).collect();
-    } else if ch > 2 {
-        data = data.chunks(ch).flat_map(|c| [c[0], c[1]]).collect();
+        let Ok(decoded) = dec.decode(&packet) else { continue };
+        let spec = *decoded.spec();
+        let ch = spec.channels.count().max(1);
+        let b = buf.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
+        if b.capacity() < decoded.capacity() * ch {
+            *b = SampleBuffer::new(decoded.capacity() as u64, spec);
+        }
+        b.copy_interleaved_ref(decoded);
+        for f in b.samples().chunks(ch) {
+            let (l, r) = match mix {
+                Some(m) => m.iter().fold((0.0, 0.0), |(l, r), &(c, gl, gr)| {
+                    let x = f.get(c).copied().unwrap_or(0.0);
+                    (l + x * gl, r + x * gr)
+                }),
+                None if ch == 1 => (f[0], f[0]),
+                None => (f[0], f[1]),
+            };
+            data.push(l);
+            data.push(r);
+        }
     }
+    data.truncate(max_frames * 2);
+    if data.is_empty() {
+        return None;
+    }
+    Some(Raw { data, sr })
+}
+
+/// To 16-bit, scaled by the kit's level, with a short fade at the cut so a
+/// trimmed tail doesn't click.
+fn finish(raw: Raw, gain: f32) -> Sample {
+    let mut data: Vec<i16> = raw.data.iter().map(|x| (x * gain * 32767.0).clamp(-32768.0, 32767.0) as i16).collect();
     let frames = data.len() / 2;
-    // short fade at the cut so a trimmed tail doesn't click
-    let fade = (sr * 0.05) as usize;
+    let fade = (raw.sr * 0.05) as usize;
     if frames > fade * 2 {
         for i in 0..fade {
             let g = i as f32 / fade as f32;
@@ -166,8 +189,14 @@ fn decode_bytes(ext: &str, bytes: &[u8], max_secs: f32) -> Option<Sample> {
             data[f * 2 + 1] = (data[f * 2 + 1] as f32 * g) as i16;
         }
     }
-    Some(Sample { data, sr, frames })
+    Sample { data, sr: raw.sr, frames }
 }
+
+fn decode(path: &Path, max_secs: f32) -> Option<Sample> {
+    Src::File(path.to_path_buf()).decode(max_secs).map(|r| finish(r, 1.0))
+}
+
+const AUDIO_EXT: [&str; 6] = ["wav", "flac", "aif", "aiff", "ogg", "mp3"];
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
     if depth > 4 {
@@ -179,7 +208,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
         if p.is_dir() {
             collect(&p, out, depth + 1);
         } else if let Some(x) = p.extension().and_then(|x| x.to_str())
-            && matches!(x.to_lowercase().as_str(), "wav" | "flac") {
+            && AUDIO_EXT.contains(&x.to_lowercase().as_str()) {
                 out.push(p);
             }
     }
@@ -188,24 +217,31 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
 #[path = "builtin_kit.rs"]
 mod builtin_kit;
 
-/// Where one recording comes from: a file on disk or the kit built into the program.
+#[path = "kitformats.rs"]
+mod kitformats;
+
+/// Where one recording comes from: a file on disk, the kit built into the
+/// program, or one multi-microphone file mixed down to stereo.
 #[derive(Clone)]
 enum Src {
     File(PathBuf),
     Mem(&'static str, &'static [u8]),
+    Mix(PathBuf, Mix),
 }
 
 impl Src {
     fn stem(&self) -> String {
         match self {
-            Src::File(f) => f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+            Src::File(f) | Src::Mix(f, _) => f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string(),
             Src::Mem(n, _) => n.to_string(),
         }
     }
-    fn decode(&self, max_secs: f32) -> Option<Sample> {
+    fn decode(&self, max_secs: f32) -> Option<Raw> {
+        let ext = |f: &Path| f.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
         match self {
-            Src::File(f) => decode(f, max_secs),
-            Src::Mem(_, b) => decode_bytes("flac", b, max_secs),
+            Src::File(f) => decode_raw(Box::new(std::fs::File::open(f).ok()?), &ext(f), None, max_secs),
+            Src::Mix(f, m) => decode_raw(Box::new(std::fs::File::open(f).ok()?), &ext(f), Some(m), max_secs),
+            Src::Mem(_, b) => decode_raw(Box::new(Cursor::new(*b)), "flac", None, max_secs),
         }
     }
 }
@@ -233,10 +269,14 @@ pub fn builtin() -> Result<Arc<SampleKit>, String> {
 
 /// Load every usable drum hit under `folder`.
 pub fn load(folder: &Path) -> Result<SampleKit, String> {
+    // a kit made for another sampler: DrumGizmo, Hydrogen or SFZ
+    if let Some(k) = kitformats::find(folder)? {
+        return assemble_with(k.groups, k.name, folder.to_path_buf(), k.normalize);
+    }
     let mut files = Vec::new();
     collect(folder, &mut files, 0);
     if files.is_empty() {
-        return Err("no WAV or FLAC files in that folder".into());
+        return Err("no audio files (WAV, FLAC, AIFF, OGG, MP3) or kit (DrumGizmo, Hydrogen, SFZ) in that folder".into());
     }
     let name = std::fs::read_to_string(folder.join("README.md"))
         .ok()
@@ -271,10 +311,28 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
         let Some(piece) = classify(&base) else { continue };
         groups.entry(base).or_insert((piece, Vec::new())).1.push((level.unwrap_or(0.7), f.clone()));
     }
+    assemble_with(groups, name, folder, false)
+}
+
+type Groups = HashMap<String, (Piece, Vec<(f32, Src)>)>;
+
+/// Build a kit from named instruments (each a drum and its recordings at
+/// their loudness levels). `normalize` scales the whole kit to a healthy
+/// peak per instrument (for mixed-down multi-microphone kits), keeping its layers in proportion.
+fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool) -> Result<SampleKit, String> {
     // pick the fullest-sounding set for each drum (and keep the runner-up)
     let mut ranked: Vec<Vec<(i64, String, Vec<(f32, Src)>)>> = (0..NPIECE).map(|_| Vec::new()).collect();
     for (base, (piece, list)) in groups {
         let mut score = list.len() as i64 * 1000 - base.len() as i64;
+        // multi-articulation kits (DrumGizmo): the plain stick-tip stroke is
+        // the everyday sound; shanks, chains and extras are colour
+        let lb = base.to_lowercase();
+        if lb.contains("tip") {
+            score += 50_000;
+        }
+        if ["shank", "chain", "xtra", "nopedal"].iter().any(|w| lb.contains(w)) {
+            score -= 50_000;
+        }
         // a medium half-open hat sounds most like a real drummer's wash
         if piece == Piece::HatHalf && (base.contains('3') || base.contains('4')) {
             score += 100_000 + if base.contains('4') { 10 } else { 0 };
@@ -299,6 +357,15 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
                 continue;
             }
             if let Some(list) = list {
+                // very deep multisampled kits: keep 40 hits spread across the dynamics
+                let list: Vec<(f32, Src)> = if list.len() > 40 {
+                    let mut l = list.clone();
+                    l.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                    (0..40).map(|i| l[i * (l.len() - 1) / 39].clone()).collect()
+                } else {
+                    list.clone()
+                };
+                let list = &list;
                 let max = match piece {
                     Piece::Crash | Piece::China | Piece::Ride | Piece::RideBell => 8.0,
                     Piece::Splash => 3.0,
@@ -336,8 +403,21 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
     let mut pieces: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
     let mut alt: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
     let mut count = 0;
-    for h in handles {
-        for (pi, slot, lv, s) in h.join().unwrap_or_default() {
+    let decoded: Vec<(usize, usize, f32, Raw)> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
+    // level each instrument the way the built-in kit is levelled: its loudest
+    // hit near full scale, its softer layers kept in proportion
+    let mut peaks: HashMap<(usize, usize), f32> = HashMap::new();
+    if normalize {
+        for d in &decoded {
+            let p = d.3.data.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let e = peaks.entry((d.0, d.1)).or_insert(0.0);
+            *e = e.max(p);
+        }
+    }
+    {
+        for (pi, slot, lv, s) in decoded {
+            let gain = peaks.get(&(pi, slot)).map(|p| if *p > 1e-6 { (0.89 / p).min(16.0) } else { 1.0 }).unwrap_or(1.0);
+            let s = finish(s, gain);
             count += 1;
             let layers = if slot == 0 { &mut pieces[pi] } else { &mut alt[pi] };
             let s = Arc::new(s);
@@ -426,7 +506,7 @@ pub const HAT_SOURCES: [&str; 4] = ["Kit's own", "Built-in recording", "Synth", 
 pub fn builtin_closed_hat() -> Arc<Vec<Layer>> {
     static HAT: OnceLock<Arc<Vec<Layer>>> = OnceLock::new();
     HAT.get_or_init(|| {
-        let soft: [&[u8]; 6] = [
+        let soft: [&'static [u8]; 6] = [
             include_bytes!("../assets/hihat-closed/soft_1.flac"),
             include_bytes!("../assets/hihat-closed/soft_2.flac"),
             include_bytes!("../assets/hihat-closed/soft_3.flac"),
@@ -434,7 +514,7 @@ pub fn builtin_closed_hat() -> Arc<Vec<Layer>> {
             include_bytes!("../assets/hihat-closed/soft_5.flac"),
             include_bytes!("../assets/hihat-closed/soft_6.flac"),
         ];
-        let hard: [&[u8]; 6] = [
+        let hard: [&'static [u8]; 6] = [
             include_bytes!("../assets/hihat-closed/hard_1.flac"),
             include_bytes!("../assets/hihat-closed/hard_2.flac"),
             include_bytes!("../assets/hihat-closed/hard_3.flac"),
@@ -442,9 +522,9 @@ pub fn builtin_closed_hat() -> Arc<Vec<Layer>> {
             include_bytes!("../assets/hihat-closed/hard_5.flac"),
             include_bytes!("../assets/hihat-closed/hard_6.flac"),
         ];
-        let layer = |level: f32, files: &[&[u8]]| Layer {
+        let layer = |level: f32, files: &[&'static [u8]]| Layer {
             level,
-            takes: files.iter().filter_map(|b| decode_bytes("flac", b, 2.0)).map(Arc::new).collect(),
+            takes: files.iter().filter_map(|b| Src::Mem("hat", b).decode(2.0)).map(|r| Arc::new(finish(r, 1.0))).collect(),
         };
         Arc::new(vec![layer(0.35, &soft), layer(0.78, &hard)])
     })
@@ -453,7 +533,7 @@ pub fn builtin_closed_hat() -> Arc<Vec<Layer>> {
 
 /// One WAV/FLAC file used as a single-sample closed hi-hat.
 pub fn load_one_shot(path: &Path) -> Result<Arc<Vec<Layer>>, String> {
-    let s = decode(path, 4.0).ok_or("not a WAV or FLAC file this can read")?;
+    let s = decode(path, 4.0).ok_or("not an audio file this can read (WAV, FLAC, AIFF, OGG, MP3)")?;
     if s.frames < 16 {
         return Err("the file is empty".into());
     }
@@ -511,8 +591,17 @@ impl SVoice {
         }
         let f = (self.pos - i as f64) as f32;
         let d = &self.s.data;
-        let l = d[i * 2] as f32 * (1.0 - f) + d[i * 2 + 2] as f32 * f;
-        let r = d[i * 2 + 1] as f32 * (1.0 - f) + d[i * 2 + 3] as f32 * f;
+        // 4-point Hermite: far fewer artefacts than a straight line when the
+        // kit's rate differs from the host's or a drum is retuned
+        let at = |k: usize, c: usize| d[k.min(self.s.frames - 1) * 2 + c] as f32;
+        let h = |c: usize| {
+            let (y0, y1, y2, y3) = (at(i.saturating_sub(1), c), at(i, c), at(i + 1, c), at(i + 2, c));
+            let c1 = 0.5 * (y2 - y0);
+            let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+            let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+            ((c3 * f + c2) * f + c1) * f + y1
+        };
+        let (l, r) = (h(0), h(1));
         self.pos += self.rate * self.s.sr as f64 / out_sr as f64;
         let mut g = self.gain / 32768.0;
         if self.choke > 0.0 {

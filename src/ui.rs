@@ -1086,7 +1086,7 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(status).small().color(TEXT)).truncate());
             });
             ui.horizontal(|ui| {
-                if ui.button("Choose sample folder…").on_hover_text("Any folder of drum WAV or FLAC files; drums are recognised from the file names").clicked()
+                if ui.button("Choose sample folder…").on_hover_text("A DrumGizmo, Hydrogen or SFZ kit folder, or any folder of drum samples (WAV, FLAC, AIFF, OGG, MP3) named by drum").clicked()
                     && let Some(f) = rfd::FileDialog::new().pick_folder() {
                         self.load_samples(Some(f));
                         self.engine.shared.lock().unwrap().kit = 0;
@@ -1121,14 +1121,14 @@ impl App {
                     }
                 })
                 .response
-                .on_hover_text("Kit's own: the hats in your sample folder. Built-in recording: real closed hats that come with Session Drummer (Salamander Drumkit by Alexander Holm, CC BY-SA 3.0). Synth: the synthesized hat. Your own sample: any WAV or FLAC file.");
+                .on_hover_text("Kit's own: the hats in your sample folder. Built-in recording: real closed hats that come with Session Drummer (Salamander Drumkit by Alexander Holm, CC BY-SA 3.0). Synth: the synthesized hat. Your own sample: any WAV, FLAC, AIFF, OGG or MP3 file.");
                 if ui.small_button("▶").on_hover_text("Hear the closed hi-hat").clicked() {
                     self.engine.shared.lock().unwrap().audition.push((Piece::HatClosed, 100));
                 }
             });
             if pick != mode {
                 if pick == samples::HAT_CUSTOM {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac"]).pick_file() {
+                    if let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "aif", "aiff", "ogg", "mp3"]).pick_file() {
                         self.set_hat(pick, Some(f));
                     }
                 } else {
