@@ -76,6 +76,8 @@ pub struct App {
     desc_pending: Option<describe::Pending>,
     desc_key: String,
     desc_models: Option<Arc<std::sync::Mutex<Option<Result<Vec<String>, String>>>>>,
+    /// Which local model and drummer were last warmed up.
+    desc_warm: Option<(String, usize)>,
 }
 
 /// Choices for the UI size setting.
@@ -299,6 +301,7 @@ impl App {
             desc_pending: None,
             desc_key: String::new(),
             desc_models: None,
+            desc_warm: None,
         };
         // screenshots of the mixer page (`SESSION_DRUMMER_VIEW=mixer --screenshot …`)
         app.mixer_view = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "mixer").unwrap_or(false);
@@ -1437,6 +1440,7 @@ impl App {
                     *f = x;
                 }
             }
+            describe::apply_moves(perf, &c.moves);
             if let Some(x) = c.push_pull.filter(|x| x.is_finite()) {
                 perf.push = x.clamp(-1.0, 1.0);
             }
@@ -1480,8 +1484,12 @@ impl App {
         }
         if !changed.is_empty() {
             let names: Vec<&str> = if all { vec!["every section"] } else { targets.iter().map(|&i| self.sections[i].name.as_str()).collect() };
-            let mut uniq = names.clone();
-            uniq.dedup();
+            let mut uniq: Vec<&str> = Vec::new();
+            for n in names {
+                if !uniq.contains(&n) {
+                    uniq.push(n);
+                }
+            }
             notes.push(format!("{}: {}", uniq.join(", "), changed.join(", ")));
         }
         notes
@@ -1594,6 +1602,16 @@ impl App {
                     }
                 }
                 ui.label(egui::RichText::new(self.desc.brain.hint()).small().color(DIM));
+                egui::CollapsingHeader::new(egui::RichText::new(format!("Famous styles it knows ({})", describe::influences::INFLUENCES.len())).small().color(DIM))
+                    .id_salt("desc-styles")
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("Name one (\"verses like Bonham\", \"a Nirvana chorus\") and the closest drummer here plays with that kind of feel. These are style references only: the patterns are the drummers' own, not copied from any recording, and none of these musicians is connected with Session Drummer. Claude knows many more.").small().color(DIM));
+                        egui::ScrollArea::vertical().max_height(110.0).id_salt("desc-styles-list").show(ui, |ui| {
+                            for inf in describe::influences::INFLUENCES {
+                                ui.label(egui::RichText::new(format!("{}: {} ({}, {})", inf.who, inf.sound, inf.drummer, inf.era)).small());
+                            }
+                        });
+                    });
                 ui.separator();
                 let h = (ui.available_height() - 64.0).max(120.0);
                 egui::ScrollArea::vertical().max_height(h).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
@@ -1603,6 +1621,7 @@ impl App {
                         for ex in [
                             "Make the chorus huge and trashy, with bigger fills",
                             "Laid-back 70s feel with more ghost notes at 96 bpm",
+                            "Play the choruses like Dave Grohl",
                             "Sparse, hypnotic verse on the floor toms",
                             "Whole song in 7/8, tight and machine-like",
                         ] {
@@ -1646,6 +1665,12 @@ impl App {
                 });
             });
         self.desc_open = open;
+        // the local prompt names the drummer, so warm up again when that changes
+        let warm = (self.desc.ollama_model.clone(), self.style);
+        if open && self.desc.brain == describe::Brain::Local && !self.desc.ollama_model.is_empty() && !busy && self.desc_warm.as_ref() != Some(&warm) {
+            describe::warm_up(&self.desc, &self.describe_state());
+            self.desc_warm = Some(warm);
+        }
         if before != (self.desc.brain, self.desc.ollama_model.clone(), self.desc.ollama_url.clone(), self.desc.claude_model.clone()) {
             self.desc.store();
             if before.0 != self.desc.brain {

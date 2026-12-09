@@ -12,6 +12,15 @@
   own key or `ant auth login`, with the answer held to the controls' JSON
   schema). The API key is kept in `~/.config/session-drummer`, never in songs
   or DAW projects. Section changes go into the undo history.
+- **Famous styles as references.** Ask for "verses like Bonham" or "a Nirvana
+  chorus" and the closest drummer on the roster plays with that kind of feel
+  (era, loudness, fills, push/pull, hats, looseness). Only the controls are
+  set; the patterns stay the roster drummer's own, nothing is transcribed,
+  and none of those musicians is connected with Session Drummer. The list is
+  under "Famous styles it knows" in the Describe window.
+- **Local AI is lighter.** Local models now only name which controls move and
+  which way ("loudness: much more"), applied relative to each section, and
+  the model is warmed up when the window opens.
 
 - **Two new drummers.** **Julius** (Grunge, "Arena Grunge"): loud and tight,
   with driving eighth-note kicks and syncopated pushes, a roaring open hi-hat

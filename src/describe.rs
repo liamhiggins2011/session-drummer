@@ -10,6 +10,9 @@
 //! Only the controls change; the patterns are still the drummer's own.
 
 use crate::groove::{Meter, PercKind, Perf, TimeFeel, STYLES};
+
+#[path = "influences.rs"]
+pub mod influences;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -171,6 +174,70 @@ pub struct Changes {
     pub crash_on_entry: Option<bool>,
     pub count_in: Option<bool>,
     pub ending: Option<String>,
+    /// Relative moves ("loudness: much more"), applied to each section from
+    /// where it is now. What small local models answer with.
+    #[serde(deserialize_with = "or_default")]
+    pub moves: Vec<Move>,
+}
+
+#[derive(Default, Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Move {
+    pub control: String,
+    pub direction: String,
+}
+
+/// Controls a move can name, and the directions.
+pub const MOVE_CONTROLS: [&str; 15] = [
+    "complexity", "loudness", "fills", "swing", "ghost_notes", "laid_back", "open_hats", "looseness", "bar_variation", "dynamics",
+    "kick_snare", "hihat", "cymbals", "toms", "percussion",
+];
+pub const MOVE_DIRECTIONS: [&str; 6] = ["much less", "less", "more", "much more", "off", "on"];
+
+/// Apply relative moves to one section's settings.
+pub fn apply_moves(perf: &mut Perf, moves: &[Move]) {
+    for m in moves {
+        let d = m.direction.trim().to_lowercase();
+        let step: f32 = match d.as_str() {
+            "much less" => -0.35,
+            "less" => -0.18,
+            "more" => 0.18,
+            "much more" => 0.35,
+            _ => 0.0,
+        };
+        let unit = |v: &mut f32| *v = (*v + step).clamp(0.0, 1.0);
+        let part = |p: &mut crate::groove::Part| match d.as_str() {
+            "off" => p.on = false,
+            "on" => p.on = true,
+            _ => {
+                let n = if step.abs() > 0.3 { 2 } else { 1 };
+                if step > 0.0 {
+                    if p.on { p.var = (p.var + n).min(4) } else { p.on = true }
+                } else if step < 0.0 {
+                    if p.var == 0 || (p.var as i32) < n as i32 { p.on = false } else { p.var -= n }
+                }
+            }
+        };
+        match m.control.trim() {
+            "complexity" => unit(&mut perf.complexity),
+            "loudness" => unit(&mut perf.loudness),
+            "fills" => unit(&mut perf.fills),
+            "swing" => unit(&mut perf.swing),
+            "ghost_notes" => unit(&mut perf.ghost),
+            "hat_open" | "open_hats" => unit(&mut perf.hat_open),
+            "humanize" | "looseness" => unit(&mut perf.humanize),
+            "laid_back" => perf.push = (perf.push - step * 2.0).clamp(-1.0, 1.0),
+            "bar_variation" => unit(&mut perf.variation),
+            "dynamics" => unit(&mut perf.dynamics),
+            "push_pull" => perf.push = (perf.push + step * 2.0).clamp(-1.0, 1.0),
+            "kick_snare" => part(&mut perf.kick_snare),
+            "hihat" => part(&mut perf.hihat),
+            "cymbals" => part(&mut perf.cymbals),
+            "toms" => part(&mut perf.toms),
+            "percussion" => part(&mut perf.perc),
+            _ => {}
+        }
+    }
 }
 
 /// Small models sometimes send `null` instead of leaving a field out.
@@ -275,6 +342,73 @@ pub fn schema() -> Value {
     json!({ "type": "object", "additionalProperties": false, "required": required, "properties": map })
 }
 
+/// The small job for local models: name only what moves, and which way.
+/// A short answer is a fast answer on a CPU.
+pub fn local_schema() -> Value {
+    let or_null = |v: Value| json!({ "anyOf": [v, { "type": "null" }] });
+    let drummers: Vec<&str> = STYLES.iter().map(|s| s.drummer).collect();
+    let meters: Vec<&str> = Meter::ALL.iter().map(|m| m.label()).collect();
+    let eras: Vec<&str> = crate::synth::ERAS.iter().map(|e| e.name).collect();
+    let percs: Vec<&str> = PercKind::ALL.iter().map(|p| p.label()).collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        // only these two are required: a short answer is a fast answer
+        "required": ["moves", "reply"],
+        "properties": {
+            "moves": { "type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["control", "direction"],
+                "properties": { "control": { "type": "string", "enum": MOVE_CONTROLS }, "direction": { "type": "string", "enum": MOVE_DIRECTIONS } } } },
+            "feel": or_null(json!({ "type": "string", "enum": ["half", "normal", "double"] })),
+            "percussion_sound": or_null(json!({ "type": "string", "enum": percs })),
+            "drummer": or_null(json!({ "type": "string", "enum": drummers })),
+            "tempo": or_null(json!({ "type": "number" })),
+            "meter": or_null(json!({ "type": "string", "enum": meters })),
+            "era": or_null(json!({ "type": "string", "enum": eras })),
+            "reply": { "type": "string" }
+        }
+    })
+}
+
+pub fn local_prompt(state: &State) -> String {
+    let mut s = String::from(
+        "You steer a virtual drummer. The musician describes the drums they want; answer with the smallest set of control moves that gets there.\n\
+         Controls (move each with much less / less / more / much more):\n\
+         complexity = how busy the groove is; loudness = how hard he hits; fills = how many and how big; swing = shuffle (less = straighter); \
+         ghost_notes = quiet snare notes; laid_back = sitting behind the beat (less = pushing ahead, urgent); \
+         open_hats = washy open hi-hat (less = tight closed hats); looseness = human and sloppy (less = tighter, machine-like); \
+         bar_variation = restless (less = the same every bar); dynamics = wild accents (less = even).\n\
+         Parts (kick_snare, hihat, cymbals, toms, percussion): more = busier pattern, less = simpler, off / on.\n\
+         Also, only if asked: feel (half / normal / double time), percussion_sound, tempo in bpm, meter, era (recording sound), drummer.\n\
+         Rules: only move what the request is about or clearly implies (\"heavier\" = louder, more open hats, bigger fills). \
+         Everything else stays as it is: leave it out. Leave out feel, percussion_sound, drummer, tempo, meter and era unless asked. \
+         Change drummer only if the musician names one, or a genre the current drummer doesn't play. \
+         If the request isn't about the drums, give no moves and say so. reply: under 12 words.\n\
+         Drummers by genre: ",
+    );
+    let mut genres: Vec<String> = Vec::new();
+    for g in crate::groove::GENRES {
+        let names: Vec<&str> = STYLES.iter().filter(|st| st.genre == g).map(|st| st.drummer).collect();
+        genres.push(format!("{g}: {}", names.join(", ")));
+    }
+    s.push_str(&genres.join("; "));
+    let st = STYLES.iter().find(|x| x.drummer == state.drummer).unwrap_or(&STYLES[0]);
+    s.push_str(&format!("\nThe current drummer is {} ({}, {}).", st.drummer, st.genre, st.tag));
+    s
+}
+
+fn local_turn(state: &State, text: &str) -> String {
+    let sel = &state.sections[state.selected.min(state.sections.len().saturating_sub(1))];
+    let p = &sel.3;
+    let part = |x: &crate::groove::Part| if x.on { format!("{}/4", x.var) } else { "off".into() };
+    format!(
+        "Now ({} section): loudness {:.2}, complexity {:.2}, fills {:.2}, swing {:.2}, ghost_notes {:.2}, push_pull {:.2}, hat_open {:.2}, humanize {:.2}; \
+         hihat {}, cymbals {}, toms {}, percussion {}; feel {}; tempo {:.0}; meter {}; era {}.\nRequest: {}",
+        sel.0, p.loudness, p.complexity, p.fills, p.swing, p.ghost, p.push, p.hat_open, p.humanize,
+        part(&p.hihat), part(&p.cymbals), part(&p.toms), part(&p.perc), feel_name(p.feel), state.tempo, sel.2.label(), state.era, text
+    )
+}
+
 /// Everything that doesn't change from request to request: the controls and
 /// the roster (kept first and identical so it can be cached).
 pub fn system_prompt() -> String {
@@ -288,7 +422,7 @@ pub fn system_prompt() -> String {
          Rules:\n\
          - Set only the fields the request is about, plus ones it plainly implies (\"heavier\" can mean louder, more open hats and bigger fills). Every other field is null. Put the actual values in the fields; the reply only explains them.\n\
          - Words like \"more\" and \"less\" are relative to the current settings, which come with each request. Move values by about 0.15 to 0.3 for \"a bit\", more for \"a lot\".\n\
-         - If a request names a band or drummer, use the style and era they're known for, and don't claim to copy their actual parts.\n\
+         - If a request names a famous musician or band, emulate the style and era they're known for (feel, dynamics, fills, where they sit against the beat) with the closest drummer, and say whose style it is. You steer the controls; the patterns stay the drummer's own, so don't claim to play their actual parts.\n\
          - If the request has nothing to do with the drums, or can't be done with these controls, change nothing and say so in the reply.\n\
          - The reply is shown in the app: one or two plain sentences, no lists.\n\n\
          Drummers (name - genre - style - tempo they suit - presets):\n",
@@ -296,6 +430,10 @@ pub fn system_prompt() -> String {
     for st in STYLES {
         let presets: Vec<&str> = st.presets.iter().map(|p| p.name).collect();
         s.push_str(&format!("- {} - {} - {}: {} - {:.0} bpm - presets: {}\n", st.drummer, st.genre, st.tag, st.blurb, st.tempo, presets.join(", ")));
+    }
+    s.push_str("\nStyle references (when a request names one of these, start from this drummer, era and feel; for anyone else, pick the closest drummer and era yourself):\n");
+    for inf in influences::INFLUENCES {
+        s.push_str(&format!("- {}: {} -> {}, {}\n", inf.who, inf.sound, inf.drummer, inf.era));
     }
     s.push_str("\nSound eras:\n");
     for e in crate::synth::ERAS.iter() {
@@ -427,26 +565,31 @@ pub fn ollama_models(url: &str) -> Result<Vec<String>, String> {
     Ok(v["models"].as_array().map(|a| a.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect()).unwrap_or_default())
 }
 
-fn ask_ollama(settings: &Settings, conv: &mut Conversation, state: &State, text: &str) -> Result<Changes, String> {
+fn ask_ollama(settings: &Settings, _conv: &mut Conversation, state: &State, text: &str) -> Result<Changes, String> {
+    // a famous name is answered from the style table: instant, and a small
+    // model's memory of who played how isn't reliable
+    if influences::find(text).is_some() {
+        return Ok(builtin(state, text));
+    }
     let url = if settings.ollama_url.trim().is_empty() { OLLAMA_URL } else { settings.ollama_url.trim() };
     let model = if settings.ollama_model.trim().is_empty() {
         ollama_models(url)?.into_iter().next().ok_or("Ollama has no models installed. Try `ollama pull qwen3:8b`.")?
     } else {
         settings.ollama_model.trim().to_string()
     };
-    if conv.local.len() >= MAX_TURNS * 2 {
-        conv.local.clear();
-    }
-    let mut messages = vec![json!({ "role": "system", "content": system_prompt() })];
-    messages.extend(conv.local.iter().cloned());
-    messages.push(json!({ "role": "user", "content": user_turn(state, text) }));
+    // each request stands alone: the current settings carry what "more" means,
+    // and a short prompt is what makes a CPU-only model quick
     let body = json!({
         "model": model,
-        "messages": messages,
+        "messages": [
+            { "role": "system", "content": local_prompt(state) },
+            { "role": "user", "content": local_turn(state, text) },
+        ],
         "stream": false,
-        "format": schema(),
+        "format": local_schema(),
         "think": false,
-        "options": { "temperature": 0.2 },
+        "keep_alive": "30m",
+        "options": { "temperature": 0.1, "num_predict": 200 },
     });
     let mut resp = agent(300)
         .post(&format!("{}/api/chat", url.trim_end_matches('/')))
@@ -461,11 +604,80 @@ fn ask_ollama(settings: &Settings, conv: &mut Conversation, state: &State, text:
     }
     let content = v["message"]["content"].as_str().unwrap_or("").to_string();
     let mut changes = parse_changes(&content)?;
-    // small models over-reach on which sections to touch: go by the words used
-    changes.sections = builtin(state, text).sections;
-    conv.local.push(json!({ "role": "user", "content": user_turn(state, text) }));
-    conv.local.push(json!({ "role": "assistant", "content": content }));
+    // what the words say outright beats the model's guess: sections, bpm,
+    // time signature, era, a named drummer, and any control the keywords are
+    // sure about ("urgent", "tighter", "quieter"), which small models can
+    // get backwards
+    let plain = builtin(state, text);
+    let sure: [(&str, &str, Option<f32>); 10] = [
+        ("complexity", "", plain.complexity),
+        ("loudness", "", plain.loudness),
+        ("fills", "", plain.fills),
+        ("swing", "", plain.swing),
+        ("ghost_notes", "", plain.ghost_notes),
+        ("laid_back", "push_pull", plain.push_pull),
+        ("open_hats", "hat_open", plain.hat_open),
+        ("looseness", "humanize", plain.humanize),
+        ("bar_variation", "", plain.bar_variation),
+        ("dynamics", "", plain.dynamics),
+    ];
+    for (control, alias, v) in sure {
+        if v.is_some() {
+            changes.moves.retain(|m| m.control != control && (alias.is_empty() || m.control != alias));
+        }
+    }
+    changes.complexity = plain.complexity.or(changes.complexity);
+    changes.loudness = plain.loudness.or(changes.loudness);
+    changes.fills = plain.fills.or(changes.fills);
+    changes.swing = plain.swing.or(changes.swing);
+    changes.ghost_notes = plain.ghost_notes.or(changes.ghost_notes);
+    changes.push_pull = plain.push_pull.or(changes.push_pull);
+    changes.hat_open = plain.hat_open.or(changes.hat_open);
+    changes.humanize = plain.humanize.or(changes.humanize);
+    changes.bar_variation = plain.bar_variation.or(changes.bar_variation);
+    changes.dynamics = plain.dynamics.or(changes.dynamics);
+    changes.sections = plain.sections;
+    if plain.tempo.is_some() {
+        changes.tempo = plain.tempo;
+    }
+    if plain.meter.is_some() {
+        changes.meter = plain.meter;
+    }
+    if plain.era.is_some() {
+        changes.era = plain.era;
+    }
+    if plain.drummer.is_some() {
+        changes.drummer = plain.drummer;
+    }
+    // a small model's "same as now" isn't a change
+    if changes.tempo.is_some_and(|t| (t - state.tempo).abs() < 1.0) {
+        changes.tempo = None;
+    }
+    if changes.drummer.as_deref() == Some(state.drummer) {
+        changes.drummer = None;
+    }
     Ok(changes)
+}
+
+/// Load the model and read the instructions once, so the first real request
+/// doesn't pay for either (on a CPU that's most of a minute).
+pub fn warm_up(settings: &Settings, state: &State) {
+    let url = if settings.ollama_url.trim().is_empty() { OLLAMA_URL.to_string() } else { settings.ollama_url.trim().to_string() };
+    let model = settings.ollama_model.trim().to_string();
+    if model.is_empty() {
+        return;
+    }
+    let body = json!({
+        "model": model,
+        "messages": [{ "role": "system", "content": local_prompt(state) }, { "role": "user", "content": "Ready?" }],
+        "stream": false,
+        "think": false,
+        "keep_alive": "30m",
+        "options": { "num_predict": 1 },
+    });
+    std::thread::spawn(move || {
+        let _ = agent(600).post(&format!("{}/api/chat", url.trim_end_matches('/'))).header("content-type", "application/json").send(body.to_string());
+    });
 }
 
 // ---------- built-in: offline keyword matching ----------
@@ -480,12 +692,40 @@ fn has(t: &str, words: &[&str]) -> bool {
     })
 }
 
+/// Fill in a style reference's feel wherever the request didn't say otherwise.
+pub fn apply_influence(c: &mut Changes, inf: &influences::Influence, current: &str) {
+    if c.drummer.is_none() && inf.drummer != current {
+        c.drummer = Some(inf.drummer.into());
+    }
+    c.era.get_or_insert_with(|| inf.era.into());
+    let [cx, ld, fl, sw, gh, pu, ho, hu] = inf.v;
+    c.complexity.get_or_insert(cx);
+    c.loudness.get_or_insert(ld);
+    c.fills.get_or_insert(fl);
+    c.swing.get_or_insert(sw);
+    c.ghost_notes.get_or_insert(gh);
+    c.push_pull.get_or_insert(pu);
+    c.hat_open.get_or_insert(ho);
+    c.humanize.get_or_insert(hu);
+    if inf.toms != influences::KEEP && c.toms.is_none() {
+        c.toms = Some(inf.toms as i32);
+    }
+    if let Some(f) = inf.feel {
+        c.feel.get_or_insert_with(|| f.into());
+    }
+}
+
 /// Common words to control moves, relative to the current settings.
 pub fn builtin(state: &State, text: &str) -> Changes {
     let t = text.to_lowercase();
     let mut c = Changes::default();
     let mut did: Vec<String> = Vec::new();
-    let cur = state.sections.get(state.selected).map(|s| s.3.clone()).unwrap_or_else(|| Perf::for_style(&STYLES[0]));
+    let mut cur = state.sections.get(state.selected).map(|s| s.3.clone()).unwrap_or_else(|| Perf::for_style(&STYLES[0]));
+    // "like Copeland but softer" is softer than Copeland, not than now
+    if let Some(inf) = influences::find(&t) {
+        let [cx, ld, fl, sw, gh, pu, ho, hu] = inf.v;
+        (cur.complexity, cur.loudness, cur.fills, cur.swing, cur.ghost, cur.push, cur.hat_open, cur.humanize) = (cx, ld, fl, sw, gh, pu, ho, hu);
+    }
     let amt = if has(&t, &["a lot", "way", "much", "really", "very", "super", "huge", "massive"]) {
         0.35
     } else if has(&t, &["a bit", "slightly", "a little", "a touch", "little"]) {
@@ -500,12 +740,30 @@ pub fn builtin(state: &State, text: &str) -> Changes {
     if has(&t, &["whole song", "everything", "all sections", "throughout", "every section", "entire song"]) {
         c.sections = vec!["all".into()];
     } else {
+        // "choruses like X, verses stay as they are": a section named in a
+        // clause that says to leave it alone isn't a target
+        let keep_words = ["stay", "stays", "leave", "keep", "not", "don't", "dont", "except", "untouched", "alone", "as is", "as they are", "as it is", "same"];
+        let clauses: Vec<&str> = t.split([',', ';', '.']).flat_map(|c| c.split(" but ")).collect();
         let mut names: Vec<String> = Vec::new();
+        let mut kept: Vec<String> = Vec::new();
         for (n, ..) in &state.sections {
             let l = n.to_lowercase();
             let plural = if l.ends_with('s') { format!("{l}es") } else { format!("{l}s") };
-            if has(&t, &[l.as_str(), plural.as_str()]) && !names.contains(n) {
+            let forms = [l.as_str(), plural.as_str()];
+            let wanted = clauses.iter().any(|cl| has(cl, &forms) && !has(cl, &keep_words));
+            if wanted && !names.contains(n) {
                 names.push(n.clone());
+            }
+            if clauses.iter().any(|cl| has(cl, &forms) && has(cl, &keep_words)) && !kept.contains(n) {
+                kept.push(n.clone());
+            }
+        }
+        // only exclusions ("leave the verses alone"): every other section
+        if names.is_empty() && !kept.is_empty() {
+            for (n, ..) in &state.sections {
+                if !kept.contains(n) && !names.contains(n) {
+                    names.push(n.clone());
+                }
             }
         }
         c.sections = names;
@@ -611,7 +869,7 @@ pub fn builtin(state: &State, text: &str) -> Changes {
     if has(&t, &["laid back", "laid-back", "lazy", "behind the beat", "drag", "relaxed", "loping"]) {
         c.push_pull = Some((cur.push - amt * 2.0).max(-1.0));
     }
-    if has(&t, &["pushed", "pushy", "ahead of the beat", "urgent", "rushing", "driving", "on top of the beat"]) {
+    if has(&t, &["pushed", "pushy", "push it", "ahead of the beat", "urgent", "more urgent", "rushing", "driving", "on top of the beat"]) {
         c.push_pull = Some((cur.push + amt * 2.0).min(1.0));
     }
     if has(&t, &["open hat", "open hats", "washy", "open hi-hat", "sloshy", "trashy"]) {
@@ -676,6 +934,15 @@ pub fn builtin(state: &State, text: &str) -> Changes {
         c.ending = Some("fill".into());
     }
 
+    // a famous musician or band named: their kind of feel, unless the words
+    // say otherwise ("like Bonham but quieter")
+    if let Some(inf) = influences::find(&t) {
+        apply_influence(&mut c, inf, state.drummer);
+        did.push(format!("in the style of {}: {}", inf.who, inf.sound));
+        if c.drummer.is_some() {
+            did.push(format!("played by {}, whose patterns are their own", inf.drummer));
+        }
+    }
     let touched = [c.loudness, c.complexity, c.fills, c.swing, c.ghost_notes, c.push_pull, c.hat_open, c.humanize, c.bar_variation, c.dynamics]
         .iter()
         .any(Option::is_some)
@@ -714,6 +981,8 @@ mod tests {
     fn builtin_understands_common_requests() {
         let s = state();
         assert_eq!(builtin(&s, "bigger choruses").sections, vec!["Chorus".to_string()]);
+        assert_eq!(builtin(&s, "choruses like Dave Grohl, verses stay as they are").sections, vec!["Chorus".to_string()]);
+        assert_eq!(builtin(&s, "louder, but leave the verse alone").sections, vec!["Chorus".to_string()]);
         let c = builtin(&s, "make the chorus a lot louder and busier with more ghost notes, laid back, at 96 bpm");
         assert_eq!(c.sections, vec!["Chorus".to_string()]);
         assert!(c.loudness.unwrap() > 0.8 && c.complexity.unwrap() > 0.7);
@@ -748,8 +1017,50 @@ mod tests {
     }
 
     #[test]
+    fn moves_are_relative_to_each_section() {
+        let st = &STYLES[0];
+        let mut p = Perf::for_style(st);
+        p.loudness = 0.5;
+        p.toms = crate::groove::Part { on: true, var: 1 };
+        let mv = |c: &str, d: &str| Move { control: c.into(), direction: d.into() };
+        apply_moves(&mut p, &[mv("loudness", "much more"), mv("toms", "more"), mv("hihat", "off"), mv("laid_back", "more"), mv("nonsense", "more")]);
+        assert!((p.loudness - 0.85).abs() < 1e-4);
+        assert_eq!((p.toms.on, p.toms.var), (true, 2));
+        assert!(!p.hihat.on);
+        assert!(p.push < 0.0);
+        let c = parse_changes(r#"{"moves":[{"control":"fills","direction":"more"}],"feel":null,"reply":"ok"}"#).unwrap();
+        assert_eq!(c.moves.len(), 1);
+        assert!(local_prompt(&state()).len() < 2000, "the local prompt must stay small");
+    }
+
+    #[test]
+    fn famous_styles_pick_a_roster_drummer_and_feel() {
+        let s = state();
+        let c = builtin(&s, "play the choruses like John Bonham but a bit quieter");
+        assert_eq!(c.drummer.as_deref(), Some("Rufus"));
+        assert_eq!(c.era.as_deref(), Some("70s"));
+        assert_eq!(c.sections, vec!["Chorus".to_string()]);
+        assert!(c.push_pull.unwrap() < 0.0, "Bonham sits behind the beat");
+        assert!(c.loudness.unwrap() < 0.9, "'a bit quieter' wins over the style's loudness");
+        assert!(c.reply.contains("John Bonham"));
+        let soft = builtin(&s, "like Stewart Copeland but softer").loudness.unwrap();
+        assert!((soft - (0.7 - 0.22)).abs() < 1e-3, "softer than Copeland's 0.7, got {soft}");
+        assert_eq!(builtin(&s, "nirvana verse").drummer.as_deref(), Some("Julius"));
+        assert_eq!(builtin(&s, "something like guided by voices").drummer.as_deref(), Some("Hollis"));
+        for inf in influences::INFLUENCES {
+            assert!(STYLES.iter().any(|st| st.drummer == inf.drummer), "{}: no drummer {}", inf.who, inf.drummer);
+            assert!(crate::synth::ERAS.iter().any(|e| e.name == inf.era), "{}: no era {}", inf.who, inf.era);
+            assert!(inf.v.iter().all(|x| (-1.0..=1.0).contains(x)));
+            for n in inf.names {
+                assert_eq!(influences::find(n).map(|i| i.who), Some(inf.who), "{n} finds someone else");
+            }
+        }
+    }
+
+    #[test]
     fn parses_fenced_json_from_small_models() {
         let c = parse_changes("Sure!\n```json\n{\"reply\":\"ok\",\"loudness\":0.9}\n```").unwrap();
         assert_eq!(c.loudness, Some(0.9));
     }
 }
+
