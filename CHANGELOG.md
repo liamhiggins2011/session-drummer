@@ -16,6 +16,12 @@
   hats in the build-ups and huge descending tom fills. Original patterns in
   that style, like Julius and Ansel. Arena Rock gets its own feel measured
   from the Groove MIDI Dataset (rock with a little pop and funk).
+- **Six more drummers and two new styles**, all original patterns:
+  **Hollis** (Indie Rock, lo-fi basement indie), **Ezra** (Indie Rock, math
+  rock & Midwest emo, at home in 7/8 and 5/4), **Rufus** (Rock, 70s blues-rock
+  shuffle), **Wade** (Rock, surf & garage stomp), **Clay** (Stoner & Doom,
+  desert stoner groove) and **Nell** (Alternative, baggy Britpop). Indie Rock
+  and Stoner & Doom get their own feel from the Groove MIDI Dataset.
 - Drummers can now have their own tom grooves (the two highest Toms
   settings), their own default Humanize and their own hi-hat openness, so a post-punk drummer can sit
   almost machine-steady.
