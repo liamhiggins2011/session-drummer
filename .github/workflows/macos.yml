@@ -54,7 +54,7 @@ jobs:
           mkdir -p "pkg/Session Drummer for Mac"
           cp -R "target/bundled/Session Drummer.vst3" "target/bundled/Session Drummer.clap" \
                 "target/bundled/Session Drummer.component" "pkg/Session Drummer for Mac/"
-          cp packaging/README-mac.txt packaging/install-mac.command assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt "pkg/Session Drummer for Mac/"
+          cp packaging/README-mac.txt packaging/install-mac.command assets/kit/CREDITS.txt assets/kit/LICENSE-CC-BY-SA-3.0.txt THIRD_PARTY_NOTICES.md LICENSE "pkg/Session Drummer for Mac/"
           chmod +x "pkg/Session Drummer for Mac/install-mac.command"
           cd pkg && ditto -c -k --keepParent "Session Drummer for Mac" "../Session-Drummer-Mac.zip"
       - uses: actions/upload-artifact@v4

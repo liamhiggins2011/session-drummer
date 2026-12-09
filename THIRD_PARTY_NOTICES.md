@@ -1,7 +1,17 @@
 # Third-party notices
 
-Session Drummer is GPL-3.0-or-later. It includes code translated from the
-following MIT-licensed project; the original notice is kept below.
+Session Drummer is GPL-3.0-or-later. It includes or is built from the work
+below; the original notices are kept here. (The built-in drum recordings are
+credited separately in CREDITS.txt.)
+
+## Groove MIDI Dataset (CC BY 4.0)
+
+The timing and accent tables in `src/pocket.rs` are measured from the Groove
+MIDI Dataset by Jon Gillick, Adam Roberts, Jesse Engel, Mohammad Norouzi and
+David Bamman (Google Magenta), https://magenta.tensorflow.org/datasets/groove,
+licensed under Creative Commons Attribution 4.0
+(https://creativecommons.org/licenses/by/4.0/). Changed: reduced to per-genre
+statistics by `tools/gmd_pockets.py`; no MIDI from the dataset is included.
 
 ## Airwindows Tape (MIT)
 
@@ -24,3 +34,24 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## nih-plug (ISC)
+
+The plug-in framework, from https://github.com/robbert-vdh/nih-plug (with two
+small fixes, see `vendor/nih_plug/PATCHED.md`).
+
+ISC License
+
+Copyright (c) 2022-2024 Robbert van der Helm
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
