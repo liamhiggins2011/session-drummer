@@ -635,7 +635,7 @@ impl App {
                     // bar.beat, counting through sections of any time signature
                     let (si, sbar, bstart, m) = locate(&self.sections, pos as u32);
                     let bar = self.sections[..si].iter().map(|s| s.bars).sum::<u32>() + sbar + 1;
-                    let beat_len = if m == Meter::SixEight { PPQ / 2 } else { PPQ };
+                    let beat_len = if m.eighths() { PPQ / 2 } else { PPQ };
                     let beat = ((pos - bstart as f64).max(0.0) / beat_len as f64) as u32 + 1;
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new("Bar").color(DIM));
@@ -964,7 +964,7 @@ impl App {
                 .selected_text(sec.meter.label())
                 .show_ui(ui, |ui| {
                     for m in Meter::ALL {
-                        ui.selectable_value(&mut sec.meter, m, m.label());
+                        ui.selectable_value(&mut sec.meter, m, m.label()).on_hover_text(m.hint());
                     }
                 })
                 .response
@@ -1779,9 +1779,12 @@ fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, 
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 8.0, PANEL);
     let lw = 66.0;
-    let gw = (rect.width() - lw - 8.0) / 16.0; // same cell size in every meter
+    // same cell size in every meter up to 16 steps; longer bars (5/4, 7/4,
+    // 9/8, 12/8) squeeze their cells to fit the same width
+    let gw = (rect.width() - lw - 8.0) / n.max(16) as f32;
     let rh = (rect.height() - 8.0) / rows.len() as f32;
-    let mut cells = [[0u8; 16]; 6];
+    let mut cells = vec![vec![0u8; n]; rows.len()];
+    let pulses = meter.pulses();
     for e in events.iter().filter(|e| e.tick + STEP / 2 >= bar_start && e.tick < bar_start + meter.bar_ticks() - STEP / 2) {
         let step = ((e.tick + STEP / 2).saturating_sub(bar_start) / STEP) as usize;
         if step >= n {
@@ -1802,7 +1805,7 @@ fn pattern_view(ui: &mut egui::Ui, events: &[Ev], bar_start: u32, meter: Meter, 
         for s in 0..n {
             let cell = Rect::from_min_size(Pos2::new(rect.left() + lw + s as f32 * gw, y), Vec2::new(gw, rh));
             let r = cell.shrink(1.5);
-            let beat = s % meter.group() == 0;
+            let beat = pulses.contains(&s);
             let mut bg = if beat { Color32::from_rgb(0x30, 0x30, 0x35) } else { Color32::from_rgb(0x29, 0x29, 0x2d) };
             if play_step == Some(s) {
                 bg = Color32::from_rgb(0x44, 0x40, 0x30);

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Six more time signatures:** 2/4, 5/4, 7/4, 7/8 (felt 2+2+3), 9/8 and
+  12/8, alongside 4/4, 3/4 and 6/8. Each one uses the drummer's own grooves
+  where it can (5/4 is their 4/4 bar plus a beat, 7/4 is a 4/4 bar plus a 3/4
+  bar, 12/8 is their 6/8 feel twice), and has its own count-in, fills,
+  backbeats and MIDI time signature. Hover a time signature in the menu to see
+  what it's for. The pattern grid widens to show bars longer than 16 steps.
+
 ## 0.6.0 — 2026-12-09
 
 ### New

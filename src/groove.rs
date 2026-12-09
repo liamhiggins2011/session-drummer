@@ -964,30 +964,88 @@ pub enum Meter {
     Four,
     Three,
     SixEight,
+    // added in 0.7 (after the first three, so saved songs still load)
+    Two,
+    FiveFour,
+    SevenFour,
+    SevenEight,
+    NineEight,
+    TwelveEight,
 }
 
 impl Meter {
-    pub const ALL: [Meter; 3] = [Meter::Four, Meter::Three, Meter::SixEight];
+    pub const ALL: [Meter; 9] = [
+        Meter::Four,
+        Meter::Three,
+        Meter::Two,
+        Meter::FiveFour,
+        Meter::SevenFour,
+        Meter::SixEight,
+        Meter::SevenEight,
+        Meter::NineEight,
+        Meter::TwelveEight,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Meter::Four => "4/4",
             Meter::Three => "3/4",
             Meter::SixEight => "6/8",
+            Meter::Two => "2/4",
+            Meter::FiveFour => "5/4",
+            Meter::SevenFour => "7/4",
+            Meter::SevenEight => "7/8",
+            Meter::NineEight => "9/8",
+            Meter::TwelveEight => "12/8",
+        }
+    }
+    /// What the meter is for, shown when picking one.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Meter::Four => "Most rock, pop, funk and hip hop",
+            Meter::Three => "Waltzes and 3/4 ballads",
+            Meter::Two => "Marches, polka, fast two-beat country",
+            Meter::FiveFour => "Odd-time: a 4/4 bar plus one beat",
+            Meter::SevenFour => "Odd-time: a 4/4 bar plus a 3/4 bar",
+            Meter::SixEight => "Two lilting pulses of three",
+            Meter::SevenEight => "Odd-time, felt 2+2+3",
+            Meter::NineEight => "Three lilting pulses of three",
+            Meter::TwelveEight => "Slow blues, soul ballads, shuffles",
         }
     }
     /// 16th notes per bar.
     pub fn steps(self) -> usize {
         match self {
-            Meter::Four => 16,
+            Meter::Two => 8,
             Meter::Three | Meter::SixEight => 12,
+            Meter::SevenEight => 14,
+            Meter::Four => 16,
+            Meter::NineEight => 18,
+            Meter::FiveFour => 20,
+            Meter::TwelveEight => 24,
+            Meter::SevenFour => 28,
         }
     }
     pub fn bar_ticks(self) -> u32 {
         self.steps() as u32 * STEP
     }
+    /// Counted in eighth notes (and felt in dotted quarters): 6/8, 9/8, 12/8.
+    pub fn compound(self) -> bool {
+        matches!(self, Meter::SixEight | Meter::NineEight | Meter::TwelveEight)
+    }
+    /// The bottom number is 8: the beat counter counts eighths.
+    pub fn eighths(self) -> bool {
+        self.compound() || self == Meter::SevenEight
+    }
     /// 16ths per felt beat: a quarter note, or a dotted quarter in 6/8.
     pub fn group(self) -> usize {
-        if self == Meter::SixEight { 6 } else { 4 }
+        if self.compound() { 6 } else { 4 }
+    }
+    /// Where each felt beat starts (7/8's last beat is a long one: 2+2+3).
+    pub fn pulses(self) -> Vec<usize> {
+        if self == Meter::SevenEight {
+            return vec![0, 4, 8];
+        }
+        (0..self.steps()).step_by(self.group()).collect()
     }
     /// Where the backbeat (snare) lands.
     pub fn backbeats(self) -> &'static [usize] {
@@ -995,14 +1053,20 @@ impl Meter {
             Meter::Four => &[4, 12],
             Meter::Three => &[8],
             Meter::SixEight => &[6],
+            Meter::Two => &[4],
+            Meter::FiveFour => &[4, 12],
+            Meter::SevenFour => &[4, 12, 24],
+            Meter::SevenEight => &[4, 12],
+            Meter::NineEight => &[6],
+            Meter::TwelveEight => &[6, 18],
         }
     }
-    /// Steps a count-in click lands on.
-    pub fn clicks(self) -> &'static [usize] {
+    /// Steps a count-in click lands on: every beat, every eighth in 6/8 and
+    /// 7/8, the dotted-quarter pulses in the longer compound bars.
+    pub fn clicks(self) -> Vec<usize> {
         match self {
-            Meter::Four => &[0, 4, 8, 12],
-            Meter::Three => &[0, 4, 8],
-            Meter::SixEight => &[0, 2, 4, 6, 8, 10],
+            Meter::SixEight | Meter::SevenEight => (0..self.steps()).step_by(2).collect(),
+            _ => self.pulses(),
         }
     }
     /// MIDI time-signature numerator and denominator power of two.
@@ -1011,8 +1075,29 @@ impl Meter {
             Meter::Four => (4, 2),
             Meter::Three => (3, 2),
             Meter::SixEight => (6, 3),
+            Meter::Two => (2, 2),
+            Meter::FiveFour => (5, 2),
+            Meter::SevenFour => (7, 2),
+            Meter::SevenEight => (7, 3),
+            Meter::NineEight => (9, 3),
+            Meter::TwelveEight => (12, 3),
         }
     }
+    /// MIDI clocks per metronome click: a quarter, or a dotted quarter.
+    pub fn midi_click(self) -> u8 {
+        if self.compound() { 36 } else { 24 }
+    }
+}
+
+/// A pattern string of `n` steps with these letters at these steps.
+fn pat(n: usize, hits: &[(usize, u8)]) -> String {
+    let mut v = vec![b'.'; n];
+    for &(i, c) in hits {
+        if i < n {
+            v[i] = c;
+        }
+    }
+    String::from_utf8(v).unwrap()
 }
 
 /// Kick, snare and hi-hat patterns for one bar in this meter. 4/4 uses the
@@ -1052,6 +1137,87 @@ fn meter_patterns(style: &Style, meter: Meter, ki: usize, kv: usize, hi: usize) 
             let sn = ["......X.....", "......X.....", "......X...g.", "..g...X...g.", "..g...X.g.g."][ki.min(4)];
             let h = ["X.x.x.X.x.x.", "X.x.x.X.x.x.", "X.x.x.X.x.o.", "X.xxx.X.xxx.", "XxxxxxXxxxxo"][hi.min(4)];
             (k.into(), sn.into(), h.into())
+        }
+        Meter::Two => {
+            // the first half of their 4/4 groove: kick on 1, snare on 2
+            let (k, sn, h) = meter_patterns(style, Meter::Four, ki, kv, hi);
+            (k[..8].to_string(), sn[..8].to_string(), h[..8].to_string())
+        }
+        Meter::FiveFour => {
+            // their 4/4 bar, then a fifth beat: a kick (busier players add a
+            // pickup into the next bar) and the hats keep going
+            let (k, sn, h) = meter_patterns(style, Meter::Four, ki, kv, hi);
+            let k5 = ["....", "x...", "x...", "x.x.", "x.xx"][kv.min(4)];
+            let s5 = ["....", "....", "..g.", "..g.", ".g.g"][ki.min(4)];
+            (k + k5, sn + s5, h.clone() + &h[..4])
+        }
+        Meter::SevenFour => {
+            // a 4/4 bar and a 3/4 bar back to back
+            let (k4, s4, h4) = meter_patterns(style, Meter::Four, ki, kv, hi);
+            let (k3, s3, h3) = meter_patterns(style, Meter::Three, ki, kv, hi);
+            (k4 + &k3, s4 + &s3, h4 + &h3)
+        }
+        Meter::SevenEight => {
+            // 2+2+3: kick on the first and third pulse, snare on the second
+            // and on the last eighth of the long pulse
+            let k = [
+                pat(14, &[(0, b'x'), (8, b'x')]),
+                pat(14, &[(0, b'x'), (8, b'x'), (10, b'x')]),
+                pat(14, &[(0, b'x'), (6, b'x'), (8, b'x')]),
+                pat(14, &[(0, b'x'), (2, b'x'), (8, b'x'), (10, b'x')]),
+                pat(14, &[(0, b'x'), (2, b'x'), (6, b'x'), (8, b'x'), (10, b'x')]),
+            ][kv.min(4)]
+            .clone();
+            let mut sn = vec![(4, b'X'), (12, b'X')];
+            if ki >= 2 {
+                sn.push((7, b'g'));
+            }
+            if ki >= 3 {
+                sn.extend([(2, b'g'), (10, b'g')]);
+            }
+            let h = match hi {
+                0 | 1 => pat(14, &[(0, b'X'), (2, b'x'), (4, b'X'), (6, b'x'), (8, b'X'), (10, b'x'), (12, b'x')]),
+                2 => pat(14, &[(0, b'X'), (2, b'x'), (4, b'X'), (6, b'x'), (8, b'X'), (10, b'x'), (12, b'o')]),
+                _ => (0..14).map(|i| if [0, 4, 8].contains(&i) { 'X' } else { 'x' }).collect(),
+            };
+            (k, pat(14, &sn), h)
+        }
+        Meter::NineEight => {
+            // three dotted-quarter pulses: kick, snare, kick
+            let mut k = vec![(0, b'x'), (12, b'x')];
+            if kv >= 2 {
+                k.push((16, b'x'));
+            }
+            if kv >= 3 {
+                k.push((4, b'x'));
+            }
+            let mut sn = vec![(6, b'X')];
+            if ki >= 2 {
+                sn.push((10, b'g'));
+            }
+            if ki >= 3 {
+                sn.extend([(2, b'g'), (16, b'g')]);
+            }
+            let h: String = (0..18)
+                .map(|i| match (i % 6, hi) {
+                    (0, _) => 'X',
+                    (_, 4) => 'x',
+                    (o, 3) if o % 2 == 0 || o == 3 => 'x',
+                    (o, _) if o % 2 == 0 => 'x',
+                    _ => '.',
+                })
+                .collect();
+            (pat(18, &k), pat(18, &sn), h)
+        }
+        Meter::TwelveEight => {
+            // four dotted-quarter pulses, the backbeat on 2 and 4: their 6/8
+            // groove twice, the second time with a pickup into the next bar
+            let (k, sn, h) = meter_patterns(style, Meter::SixEight, ki, kv, hi);
+            let mut k2 = k.clone().into_bytes();
+            if kv >= 1 {
+                k2[10] = b'x';
+            }
+            (k.clone() + std::str::from_utf8(&k2).unwrap(), sn.clone() + &sn, h.clone() + &h)
         }
     }
 }
@@ -1584,7 +1750,12 @@ fn pocket_group(p: Piece) -> Option<usize> {
 /// The 16th of a 4/4 bar whose measured pocket a step uses. Other meters
 /// borrow beat two's subdivisions (a backbeat with its "e & a").
 fn pocket_pos(meter: Meter, s: usize) -> usize {
-    if meter == Meter::Four { s % 16 } else if s % 4 == 0 { if s == 0 { 0 } else { 4 } } else { 4 + s % 4 }
+    match meter {
+        // bars built from 4/4 bars keep the 4/4 pocket
+        Meter::Four | Meter::Two | Meter::FiveFour | Meter::SevenFour => s % 16,
+        _ if s % 4 == 0 => if s == 0 { 0 } else { 4 },
+        _ => 4 + s % 4,
+    }
 }
 
 fn hand(p: Piece) -> Option<u8> {
@@ -1678,8 +1849,9 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 let mut b = Bar { out: &mut hits };
                 if bar == 0 && perf.count_in {
                     // four stick clicks before the band comes in
-                    for &s in meter.clicks() {
-                        b.hit(s, Piece::SideStick, if s % g == 0 { 100.0 } else { 80.0 });
+                    let pulses = meter.pulses();
+                    for s in meter.clicks() {
+                        b.hit(s, Piece::SideStick, if pulses.contains(&s) { 100.0 } else { 80.0 });
                     }
                 } else if last && perf.ending == Ending::Stop {
                     // band stop: one big hit on the downbeat, then silence
@@ -1722,7 +1894,7 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 let off = if off < 0 { off as f32 * tempo / 116.0 } else { off as f32 };
                 let mut t = (bar_tick + s * STEP) as f32 + off;
                 // 6/8 already lilts in threes; swing only straight meters
-                let swung = meter != Meter::SixEight && if style.swing16 { s % 2 == 1 } else { s % 4 == 2 };
+                let swung = !meter.compound() && if style.swing16 { s % 2 == 1 } else { s % 4 == 2 };
                 if swung {
                     t += perf.swing * if style.swing16 { 40.0 } else { 80.0 };
                 }
@@ -1787,7 +1959,7 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 if s == 0 && bar % 4 == 0 {
                     v *= 1.06;
                 }
-                if meter == Meter::SixEight && matches!(piece, Piece::HatClosed | Piece::HatHalf | Piece::Ride) && !s.is_multiple_of(6) {
+                if meter.compound() && matches!(piece, Piece::HatClosed | Piece::HatHalf | Piece::Ride) && !s.is_multiple_of(6) {
                     v *= 0.86; // lean on the two big pulses of the bar
                 }
                 let half = (n / 2) as u32;
@@ -1992,6 +2164,30 @@ mod tests {
     }
 
     /// Chinas only from the heavy drummers; splashes only land fills in quieter sections.
+    #[test]
+    fn every_meter_pattern_is_one_bar_long() {
+        for st in STYLES {
+            for m in Meter::ALL {
+                for v in 0..5 {
+                    let (k, sn, h) = meter_patterns(st, m, v, v, v);
+                    for (what, p) in [("kick", &k), ("snare", &sn), ("hat", &h)] {
+                        assert_eq!(p.len(), m.steps(), "{} {} {what} v{v}: {p}", st.drummer, m.label());
+                    }
+                    // meters built from the drummer's own 4/4 bar keep its
+                    // snare wherever they put it (punk on the "&"s, ...)
+                    let own = matches!(m, Meter::Four | Meter::Two | Meter::FiveFour | Meter::SevenFour | Meter::Three);
+                    for &b in m.backbeats().iter().filter(|_| !own) {
+                        assert!(b < m.steps() && sn.as_bytes()[b] == b'X', "{} {} v{v}: no backbeat at {b} in {sn}", st.drummer, m.label());
+                    }
+                }
+            }
+            assert!(m_pulses_ok());
+        }
+        fn m_pulses_ok() -> bool {
+            Meter::ALL.iter().all(|m| m.pulses().iter().all(|&p| p < m.steps()) && m.clicks().iter().all(|&c| c < m.steps()))
+        }
+    }
+
     #[test]
     fn every_genre_has_a_measured_pocket() {
         for g in GENRES {
