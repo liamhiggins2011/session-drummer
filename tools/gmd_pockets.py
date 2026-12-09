@@ -28,6 +28,7 @@ import sys
 # Session Drummer genre -> weighted mix of GMD styles
 GENRES = [
     ("Rock", {"rock": 1.0}),
+    ("Arena Rock", {"rock": 1.0, "pop": 0.5, "funk": 0.3}),
     ("Grunge", {"rock": 1.0, "punk": 0.5}),
     ("Post-Punk", {"rock": 1.0, "punk": 1.0}),
     ("Punk", {"punk": 1.0, "rock": 0.4}),

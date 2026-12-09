@@ -10,7 +10,7 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 
 ## What's in it
 
-- 21 drummers across 14 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets.
+- 22 drummers across 15 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets.
 - An XY pad for simple to complex and soft to loud, plus knobs for fills and swing.
 - Per-section controls: push/pull, ghost notes, open or closed hi-hat, humanize, bar-to-bar variation and dynamics. There are also per-kit-piece pattern sliders.
 - Edit the beat by hand in the pattern view, like Logic's Drummer: click a cell to go from nothing to a soft hit to a hard hit and back. Step through the bars of a section with ◀ ▶. The drummer still adds the feel, timing and fine dynamics.

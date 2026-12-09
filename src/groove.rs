@@ -217,7 +217,7 @@ impl Perf {
             humanize: s.humanize,
             ghost: 0.5,
             push: 0.0,
-            hat_open: if s.big_snare { 0.65 } else { 0.4 },
+            hat_open: s.hat_open,
             variation: 0.5,
             dynamics: 0.5,
             crash_entry: true,
@@ -249,6 +249,8 @@ pub struct Style {
     pub fill_busy: f32,
     /// Where Humanize starts: lower is steadier, more machine-like.
     pub humanize: f32,
+    /// Where the Hi-hat (open) slider starts: how loose the foot sits.
+    pub hat_open: f32,
     pub kit: usize,
     pub big_snare: bool,
     pub color: [u8; 3],
@@ -277,8 +279,8 @@ const fn pt(name: &'static str, x: f32, y: f32, fills: f32, ks: u8, hat: u8, cym
     Preset { name, x, y, fills, ks, hat, cym, perc, toms }
 }
 
-pub const GENRES: [&str; 14] = [
-    "Rock", "Grunge", "Post-Punk", "Punk", "Alternative", "Songwriter", "R&B", "Funk", "Country", "Reggae", "Jazz", "Electronic", "Hip Hop", "Percussion",
+pub const GENRES: [&str; 15] = [
+    "Rock", "Arena Rock", "Grunge", "Post-Punk", "Punk", "Alternative", "Songwriter", "R&B", "Funk", "Country", "Reggae", "Jazz", "Electronic", "Hip Hop", "Percussion",
 ];
 
 // Pattern letters: X accent, x normal, g ghost, o open hat, H/h half-open hat, . rest
@@ -302,6 +304,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.6,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [214, 96, 64],
@@ -333,6 +336,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.8,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [230, 60, 90],
@@ -364,6 +368,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.5,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [120, 180, 90],
@@ -395,6 +400,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: true,
         fill_busy: 0.35,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [200, 160, 90],
@@ -426,6 +432,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: true,
         fill_busy: 0.45,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [170, 110, 200],
@@ -457,6 +464,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.4,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 2,
         big_snare: false,
         color: [60, 170, 230],
@@ -488,6 +496,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.3,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [240, 180, 50],
@@ -519,6 +528,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: true,
         fill_busy: 0.4,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [230, 130, 50],
@@ -550,6 +560,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.75,
         humanize: 0.5,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [150, 140, 80],
@@ -581,6 +592,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.55,
         humanize: 0.5,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [110, 100, 70],
@@ -612,6 +624,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.5,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [90, 110, 150],
@@ -643,6 +656,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.45,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [140, 80, 140],
@@ -674,6 +688,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.85,
         humanize: 0.5,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [220, 40, 40],
@@ -705,6 +720,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.45,
         humanize: 0.5,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [180, 150, 210],
@@ -736,6 +752,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.55,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [230, 110, 40],
@@ -767,6 +784,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.4,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [200, 90, 120],
@@ -798,6 +816,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: true,
         fill_busy: 0.4,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [190, 140, 80],
@@ -829,6 +848,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: true,
         fill_busy: 0.35,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [80, 170, 80],
@@ -860,6 +880,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: true,
         fill_busy: 0.5,
         humanize: 0.5,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [100, 140, 200],
@@ -891,6 +912,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.95,
         humanize: 0.42,
+        hat_open: 0.65,
         kit: 0,
         big_snare: true,
         color: [176, 118, 58],
@@ -922,6 +944,7 @@ pub static STYLES: &[Style] = &[
         soft_sidestick: false,
         fill_busy: 0.35,
         humanize: 0.28,
+        hat_open: 0.4,
         kit: 0,
         big_snare: false,
         color: [104, 140, 128],
@@ -932,6 +955,38 @@ pub static STYLES: &[Style] = &[
             pt("Motorik", 0.3, 0.55, 0.1, 1, 1, 0, false, Some(0)),
             pt("Tom Storm Bridge", 0.6, 0.85, 0.5, 3, 1, 2, false, Some(4)),
             pt("Wall of Noise", 0.8, 1.0, 0.7, 4, 4, 3, false, Some(4)),
+        ],
+    },
+    Style {
+        genre: "Arena Rock",
+        drummer: "Oliver",
+        tag: "Arena Rock Showman",
+        blurb: "All energy and all flash. Busy sixteenth-note hats with open-hat barks, a snappy snare full of ghost notes, disco hats in the build-ups, and huge descending tom fills.",
+        tempo: 138.0,
+        swing: 0.0,
+        swing16: false,
+        kicks: ["x.......x.......", "x......xx.x.....", "x.x...x.x.x.....", "x..x..x.x.xx..x.", "x.xx.xx.x.xx.x.x"],
+        snares: ["....X.......X...", "....X..g....X...", "....X..g.g..X..g", ".g..X..g.g..X.gX", ".g..X.gg.g..X.gX"],
+        hats: ["X.x.X.x.X.x.X.x.", "XxxxXxxxXxxxXxxx", "x.o.x.o.x.o.x.o.", "XxxoXxxxXxxoXxxx", "XxoxXxoxXxoxXxox"],
+        toms: ["T.t.M.m.F.f.F.f.", "F.FfT.MmF.FfT.Mm"],
+        perc: PercKind::Cowbell,
+        perc_default: false,
+        ride_default: false,
+        clap_snare: false,
+        soft_sidestick: false,
+        fill_busy: 1.0,
+        humanize: 0.45,
+        hat_open: 0.15,
+        kit: 0,
+        big_snare: false,
+        color: [204, 92, 70],
+        presets: [
+            pt("Hi-Hat Verse", 0.45, 0.5, 0.4, 1, 1, 1, false, Some(1)),
+            pt("Stadium Chorus", 0.65, 0.95, 0.7, 2, 3, 4, false, Some(2)),
+            pt("Disco Pre-Chorus", 0.55, 0.7, 0.6, 2, 2, 2, false, Some(1)),
+            pt("Tom Cascade", 0.6, 0.75, 0.8, 1, 1, 2, false, Some(3)),
+            pt("Showboat Bridge", 0.85, 0.9, 0.95, 3, 3, 3, false, Some(4)),
+            pt("Everything Outro", 0.95, 1.0, 1.0, 4, 4, 4, true, Some(4)),
         ],
     },
 ];
@@ -1841,7 +1896,7 @@ fn smooth(seed: u64, pos: f32, period: f32) -> f32 {
 
 /// Drummers who reach for a china cymbal on big accents.
 fn china_style(style: &Style) -> bool {
-    matches!(style.genre, "Grunge" | "Punk" | "Post-Punk" | "Alternative") || (style.genre == "Rock" && style.big_snare)
+    matches!(style.genre, "Grunge" | "Punk" | "Post-Punk" | "Alternative" | "Arena Rock") || (style.genre == "Rock" && style.big_snare)
 }
 
 /// Which hand a piece needs (None = a foot, or an overdubbed percussion part).
@@ -2316,6 +2371,7 @@ mod tests {
         }
         assert!(STYLES.iter().any(|s| s.drummer == "Julius" && s.genre == "Grunge"));
         assert!(STYLES.iter().any(|s| s.drummer == "Ansel" && s.genre == "Post-Punk"));
+        assert!(STYLES.iter().any(|s| s.drummer == "Oliver" && s.genre == "Arena Rock"));
     }
 
     #[test]

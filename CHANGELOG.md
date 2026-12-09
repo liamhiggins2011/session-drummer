@@ -11,8 +11,13 @@
   tribal floor-tom grooves that carry the song instead of the hi-hat. Both
   play original patterns written in the style of 90s grunge and late-70s
   post-punk, not transcriptions of any recording.
+- **Oliver** in a new **Arena Rock** style ("Arena Rock Showman"): all energy and flash, with busy
+  sixteenth-note hats and open-hat barks, a snappy ghost-note snare, disco
+  hats in the build-ups and huge descending tom fills. Original patterns in
+  that style, like Julius and Ansel. Arena Rock gets its own feel measured
+  from the Groove MIDI Dataset (rock with a little pop and funk).
 - Drummers can now have their own tom grooves (the two highest Toms
-  settings) and their own default Humanize, so a post-punk drummer can sit
+  settings), their own default Humanize and their own hi-hat openness, so a post-punk drummer can sit
   almost machine-steady.
 - **Six more time signatures:** 2/4, 5/4, 7/4, 7/8 (felt 2+2+3), 9/8 and
   12/8, alongside 4/4, 3/4 and 6/8. Each one uses the drummer's own grooves
