@@ -137,6 +137,10 @@ fn main() -> eframe::Result<()> {
         .with_app_id("session-drummer")
         .with_inner_size([W, H])
         .with_min_inner_size([1180.0, 760.0]);
+    // Taskbar / title-bar icon on Windows and X11 (Wayland uses the .desktop file's Icon=).
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/session-drummer-256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     if let Some(path) = shot.clone() {
         // Fallback: if the desktop never draws the window, paint the same UI in memory.
         std::thread::spawn(move || {
