@@ -263,6 +263,7 @@ fn feel_name(f: TimeFeel) -> &'static str {
         TimeFeel::Half => "half",
         TimeFeel::Normal => "normal",
         TimeFeel::Double => "double",
+        TimeFeel::Auto => "auto",
     }
 }
 
@@ -322,7 +323,7 @@ pub fn schema() -> Value {
         ("humanize", num("0 tight and machine-like to 1 loose and human.")),
         ("bar_variation", num("0 the same every bar to 1 restless, always changing.")),
         ("dynamics", num("0 even velocities to 1 wild accents.")),
-        ("feel", pick(vec!["half", "normal", "double"], "Half-time, normal or double-time feel.")),
+        ("feel", pick(vec!["half", "normal", "double", "auto"], "Half-time, normal or double-time feel, or auto (picked from the tempo).")),
         ("kick_snare", part("Kick and snare.")),
         ("hihat", part("Hi-hat.")),
         ("cymbals", part("Ride and crash cymbals.")),
@@ -359,7 +360,7 @@ pub fn local_schema() -> Value {
             "moves": { "type": "array", "items": {
                 "type": "object", "additionalProperties": false, "required": ["control", "direction"],
                 "properties": { "control": { "type": "string", "enum": MOVE_CONTROLS }, "direction": { "type": "string", "enum": MOVE_DIRECTIONS } } } },
-            "feel": or_null(json!({ "type": "string", "enum": ["half", "normal", "double"] })),
+            "feel": or_null(json!({ "type": "string", "enum": ["half", "normal", "double", "auto"] })),
             "percussion_sound": or_null(json!({ "type": "string", "enum": percs })),
             "drummer": or_null(json!({ "type": "string", "enum": drummers })),
             "tempo": or_null(json!({ "type": "number" })),
@@ -379,7 +380,7 @@ pub fn local_prompt(state: &State) -> String {
          open_hats = washy open hi-hat (less = tight closed hats); looseness = human and sloppy (less = tighter, machine-like); \
          bar_variation = restless (less = the same every bar); dynamics = wild accents (less = even).\n\
          Parts (kick_snare, hihat, cymbals, toms, percussion): more = busier pattern, less = simpler, off / on.\n\
-         Also, only if asked: feel (half / normal / double time), percussion_sound, tempo in bpm, meter, era (recording sound), drummer.\n\
+         Also, only if asked: feel (half / normal / double time, or auto), percussion_sound, tempo in bpm, meter, era (recording sound), drummer.\n\
          Rules: only move what the request is about or clearly implies (\"heavier\" = louder, more open hats, bigger fills). \
          Everything else stays as it is: leave it out. Leave out feel, percussion_sound, drummer, tempo, meter and era unless asked. \
          Change drummer only if the musician names one, or a genre the current drummer doesn't play. \

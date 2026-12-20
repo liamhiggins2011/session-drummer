@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Find by pattern.** "Find by pattern…" above the drummers opens a grid:
+  click the kick and snare of one bar and the closest drummers and beats
+  are listed with how well they match. Click one to put that drummer and
+  beat on the selected section. Ghost notes you don't draw don't count
+  against a match.
+- **Fill complexity.** A new slider sets how busy the fills are, apart from
+  how often they come (the Fills knob).
+- **Swing on 8ths or 16ths.** Each section can swing either grid; it starts
+  on the drummer's own.
+- **Auto feel.** Next to ½ / 1× / 2×: half time when the song is much faster
+  than the drummer's style, double time when it's much slower. "Describe the
+  sound" knows it as "auto".
+- **Copy settings / Paste settings** on the song bar, to give one section
+  another's feel, sliders and parts. Length, time signature and hand edits
+  stay, and Ctrl+Z undoes it.
+- **New icon:** two drumsticks on a drumhead, for the app, its window and
+  the header logo.
+
+### Notes
+- Songs and DAW projects saved with 0.7.0 load unchanged.
+
 ## 0.7.0 — 2026-12-09
 
 ### New

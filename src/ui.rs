@@ -45,6 +45,12 @@ pub struct App {
     pub frames: u32,
     pub shot_sent: bool,
     mixer_view: bool,
+    /// Section settings copied with "Copy settings", for "Paste settings".
+    clip: Option<Perf>,
+    /// "Find by pattern": the window and the kick and snare drawn in it.
+    find_open: bool,
+    find_kick: [bool; 16],
+    find_snare: [bool; 16],
     /// Undo / redo of song edits (the section list as it was before each change).
     undo: Vec<Vec<Section>>,
     redo: Vec<Vec<Section>>,
@@ -279,6 +285,10 @@ impl App {
             frames: 0,
             shot_sent: false,
             mixer_view: false,
+            clip: None,
+            find_open: false,
+            find_kick: [false; 16],
+            find_snare: [false; 16],
             undo: Vec::new(),
             redo: Vec::new(),
             committed: Vec::new(),
@@ -316,6 +326,16 @@ impl App {
             // timeline, once through, instead of looping one section
             app.loop_mode = LoopMode::Song;
             app.engine.shared.lock().unwrap().loop_on = false;
+        }
+        // screenshots of the pattern search (`SESSION_DRUMMER_FIND=1 --screenshot …`)
+        if app.shot.is_some() && std::env::var("SESSION_DRUMMER_FIND").is_ok() {
+            app.find_open = true;
+            for i in [0, 7, 8, 10] {
+                app.find_kick[i] = true;
+            }
+            for i in [4, 12] {
+                app.find_snare[i] = true;
+            }
         }
         app.committed = app.sections.clone();
         app.sync();
@@ -604,6 +624,7 @@ impl App {
         self.apply_zoom(ctx);
         self.drum_map_window(ctx);
         self.describe_window(ctx);
+        self.find_window(ctx);
         if !ctx.wants_keyboard_input() {
             // take the key so a focused button doesn't also get "clicked" by it
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
@@ -782,6 +803,18 @@ impl App {
                     self.sections.swap(self.sel, self.sel - 1);
                     self.sel -= 1;
                 }
+                let paste = egui::Button::new("Paste settings").small();
+                if ui.add_enabled(self.clip.is_some(), paste)
+                    .on_hover_text("Give the selected section the copied settings (feel, fills, sliders, parts). Its length, time signature and hand edits stay.")
+                    .clicked()
+                    && let Some(p) = &self.clip {
+                        self.sections[self.sel].perf = p.clone();
+                    }
+                if ui.small_button("Copy settings").on_hover_text("Copy the selected section's settings, to paste onto another section").clicked() {
+                    self.clip = Some(self.sections[self.sel].perf.clone());
+                    self.status = format!("Copied the {} settings", self.sections[self.sel].name);
+                }
+                ui.add_space(8.0);
                 if ui.small_button("+ Add section").clicked() {
                     let mut s = self.sections[self.sel].clone();
                     s.seed = s.seed.wrapping_mul(31).wrapping_add(7);
@@ -832,8 +865,16 @@ impl App {
     }
 
     fn library(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("DRUMMERS").small().strong().color(DIM));
-        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("DRUMMERS").small().strong().color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = egui::Button::new(egui::RichText::new("Find by pattern…").small().color(if self.find_open { Color32::BLACK } else { TEXT }))
+                    .fill(if self.find_open { ACCENT } else { CARD });
+                if ui.add(b).on_hover_text("Draw a kick and snare beat and see which drummers play closest to it").clicked() {
+                    self.find_open = !self.find_open;
+                }
+            });
+        });
         ui.horizontal_wrapped(|ui| {
             for (i, g) in GENRES.iter().enumerate() {
                 if ui.selectable_label(self.genre == i, *g).clicked() {
@@ -841,7 +882,7 @@ impl App {
                 }
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         let genre = GENRES[self.genre];
         let mut pick = None;
         for (i, s) in STYLES.iter().enumerate().filter(|(_, s)| s.genre == genre) {
@@ -1017,6 +1058,7 @@ impl App {
 
         let avail = ui.available_size();
         let pad = (avail.y - 200.0).min(avail.x - 330.0).clamp(220.0, 380.0);
+        let (style_swing16, style_tempo, song_tempo) = (self.st().swing16, self.st().tempo, self.tempo);
         ui.horizontal(|ui| {
             let perf = &mut self.sections[sel].perf;
             xy_pad(ui, pad, &mut perf.complexity, &mut perf.loudness);
@@ -1026,18 +1068,35 @@ impl App {
                 knob(ui, &mut perf.fills, "Fills", 74.0);
                 ui.add_space(12.0);
                 knob(ui, &mut perf.swing, "Swing", 74.0);
-                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    let s16 = perf.swing16.unwrap_or(style_swing16);
+                    if ui.selectable_label(!s16, "8ths").on_hover_text("Swing the 8th notes").clicked() {
+                        perf.swing16 = Some(false);
+                    }
+                    if ui.selectable_label(s16, "16ths").on_hover_text("Swing the 16th notes").clicked() {
+                        perf.swing16 = Some(true);
+                    }
+                });
+                ui.add_space(8.0);
                 ui.label(egui::RichText::new("Feel").small().color(DIM));
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut perf.feel, TimeFeel::Half, "½");
-                    ui.selectable_value(&mut perf.feel, TimeFeel::Normal, "1×");
-                    ui.selectable_value(&mut perf.feel, TimeFeel::Double, "2×");
+                    ui.selectable_value(&mut perf.feel, TimeFeel::Half, "½").on_hover_text("Half time");
+                    ui.selectable_value(&mut perf.feel, TimeFeel::Normal, "1×").on_hover_text("Normal");
+                    ui.selectable_value(&mut perf.feel, TimeFeel::Double, "2×").on_hover_text("Double time");
                 });
+                let auto = egui::RichText::new("Auto");
+                let tip = match TimeFeel::Auto.resolve(style_tempo, song_tempo) {
+                    TimeFeel::Half => "Picks the feel from the tempo: half time at this tempo",
+                    TimeFeel::Double => "Picks the feel from the tempo: double time at this tempo",
+                    _ => "Picks the feel from the tempo: half time when the song is much faster than the drummer's style, double time when it's much slower. Normal at this tempo",
+                };
+                ui.selectable_value(&mut perf.feel, TimeFeel::Auto, auto).on_hover_text(tip);
             });
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new("DETAILS").small().strong().color(DIM));
                 ui.add_space(4.0);
+                slider_row(ui, "Fill complexity", &mut perf.fill_complexity, 0.0..=1.0, "Simple", "Busy");
                 slider_row(ui, "Push / Pull", &mut perf.push, -1.0..=1.0, "Laid back", "Pushed");
                 slider_row(ui, "Ghost notes", &mut perf.ghost, 0.0..=1.0, "Few", "Many");
                 slider_row(ui, "Hi-hat", &mut perf.hat_open, 0.0..=1.0, "Closed", "Open");
@@ -1448,6 +1507,7 @@ impl App {
                 perf.feel = match f.as_str() {
                     "half" => TimeFeel::Half,
                     "double" => TimeFeel::Double,
+                    "auto" => TimeFeel::Auto,
                     _ => TimeFeel::Normal,
                 };
             }
@@ -1683,6 +1743,104 @@ impl App {
             let c = ctx.clone();
             self.desc_pending = Some(describe::ask(&self.desc, self.desc_conv.clone(), self.describe_state(), text, move || c.request_repaint()));
         }
+    }
+
+    /// "Find by pattern" (like EZdrummer's Tap2Find or Addictive Drums' Grid
+    /// Search): draw a bar of kick and snare, get the closest drummers.
+    fn find_window(&mut self, ctx: &egui::Context) {
+        if !self.find_open {
+            return;
+        }
+        let mut open = true;
+        let mut pick: Option<GrooveMatch> = None;
+        egui::Window::new("Find by pattern")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(ctx.screen_rect().center() - Vec2::new(250.0, 220.0))
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("Click the steps your kick and snare play in one bar of 4/4. The closest drummers show up below; click one to use their beat on the selected section.").color(DIM).size(12.5));
+                ui.add_space(8.0);
+                let mut beat_x = Vec::new();
+                for (name, lane) in [("Kick", &mut self.find_kick), ("Snare", &mut self.find_snare)] {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([46.0, 24.0], egui::Label::new(egui::RichText::new(name).color(TEXT)));
+                        for (i, on) in lane.iter_mut().enumerate() {
+                            if i % 4 == 0 && i > 0 {
+                                ui.add_space(4.0);
+                            }
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(22.0, 24.0), Sense::click());
+                            if i % 4 == 0 && beat_x.len() < 4 {
+                                beat_x.push(r.center().x);
+                            }
+                            let fill = if *on { ACCENT } else if i % 4 == 0 { LINE } else { CARD };
+                            ui.painter().rect_filled(r.shrink(1.5), 3.0, fill);
+                            if resp.clicked() {
+                                *on = !*on;
+                            }
+                        }
+                    });
+                }
+                let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
+                for (b, x) in beat_x.iter().enumerate() {
+                    ui.painter().text(Pos2::new(*x, row.center().y), Align2::CENTER_CENTER, (b + 1).to_string(), FontId::proportional(11.0), DIM);
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button("Clear").clicked() {
+                        self.find_kick = [false; 16];
+                        self.find_snare = [false; 16];
+                    }
+                    if ui.small_button("Backbeat").on_hover_text("Start from a plain rock beat").clicked() {
+                        self.find_kick = std::array::from_fn(|i| i == 0 || i == 8);
+                        self.find_snare = std::array::from_fn(|i| i == 4 || i == 12);
+                    }
+                });
+                ui.add_space(8.0);
+                let found = find_grooves(&self.find_kick, &self.find_snare, 6);
+                if found.is_empty() {
+                    ui.label(egui::RichText::new("Nothing drawn yet.").color(DIM));
+                }
+                for m in found {
+                    let s = &STYLES[m.style];
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(420.0), 40.0), Sense::click());
+                    let p = ui.painter();
+                    p.rect_filled(r, 6.0, if resp.hovered() { CARD } else { PANEL });
+                    avatar(p, Pos2::new(r.left() + 20.0, r.center().y), 14.0, s);
+                    p.text(Pos2::new(r.left() + 42.0, r.top() + 13.0), Align2::LEFT_CENTER, s.drummer, FontId::proportional(14.0), TEXT);
+                    p.text(Pos2::new(r.left() + 42.0, r.top() + 29.0), Align2::LEFT_CENTER, format!("{} · beat {}", s.genre, m.pattern + 1), FontId::proportional(11.0), DIM);
+                    // the beat itself, kick under snare
+                    let x0 = r.left() + 190.0;
+                    for (row, pat) in [s.snares[m.pattern], s.kicks[m.pattern]].iter().enumerate() {
+                        for (i, c) in pat.bytes().take(16).enumerate() {
+                            let cell = Rect::from_min_size(Pos2::new(x0 + i as f32 * 10.0 + (i / 4) as f32 * 3.0, r.top() + 9.0 + row as f32 * 12.0), Vec2::new(8.0, 9.0));
+                            let col = match c {
+                                b'X' | b'x' => ACCENT,
+                                b'g' => ACCENT.gamma_multiply(0.4),
+                                _ => LINE,
+                            };
+                            p.rect_filled(cell, 1.5, col);
+                        }
+                    }
+                    p.text(Pos2::new(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{:.0}%", m.score * 100.0), FontId::proportional(13.0), if m.score > 0.8 { ACCENT } else { DIM });
+                    if resp.on_hover_text(format!("Use {}'s beat {} on the {}", s.drummer, m.pattern + 1, self.sections[self.sel].name)).clicked() {
+                        pick = Some(m);
+                    }
+                    ui.add_space(2.0);
+                }
+            });
+        if let Some(m) = pick {
+            if m.style != self.style {
+                self.set_style(m.style);
+            }
+            self.genre = GENRES.iter().position(|g| *g == STYLES[m.style].genre).unwrap_or(self.genre);
+            let perf = &mut self.sections[self.sel].perf;
+            let (var, cx) = var_for_pattern(m.pattern, perf.complexity);
+            perf.kick_snare.on = true;
+            perf.kick_snare.var = var;
+            perf.complexity = cx;
+            self.status = format!("{} · beat {} on the {}", STYLES[m.style].drummer, m.pattern + 1, self.sections[self.sel].name);
+        }
+        self.find_open = open;
     }
 
     fn drum_map_window(&mut self, ctx: &egui::Context) {
@@ -1934,12 +2092,32 @@ fn perf_diff(a: &Perf, b: &Perf) -> Vec<&'static str> {
     v
 }
 
+/// Two sticks striking a drumhead, seen from above. Same geometry as
+/// packaging/session-drummer.svg (drawn there on a disc of radius 46).
 fn logo(p: &egui::Painter, r: Rect) {
-    p.circle_filled(r.center(), r.width() / 2.0, ACCENT);
-    p.circle_stroke(r.center(), r.width() / 2.0 - 5.0, Stroke::new(2.0_f32, PANEL));
     let c = r.center();
-    p.line_segment([c + Vec2::new(-7.0, -8.0), c + Vec2::new(5.0, 6.0)], Stroke::new(2.5_f32, PANEL));
-    p.line_segment([c + Vec2::new(7.0, -8.0), c + Vec2::new(-5.0, 6.0)], Stroke::new(2.5_f32, PANEL));
+    let k = r.width() / 2.0 / 46.0;
+    // Below ~40 px the rim ring crowds the disc, so the small master drops it
+    // and draws heavier sticks.
+    let small = r.width() < 40.0;
+    p.circle_filled(c, 46.0 * k, ACCENT);
+    if !small {
+        p.circle_stroke(c, 38.0 * k, Stroke::new(3.5 * k, PANEL));
+    }
+    let heft = if small { 1.35 } else { 1.0 };
+    for side in [-1.0_f32, 1.0] {
+        let butt = c + Vec2::new(24.0 * side, -28.0) * k;
+        let spread = 8.0;
+        let tip = c + Vec2::new(-spread * side, 16.0) * k;
+        let n = (tip - butt).normalized().rot90();
+        let (w0, w1) = (4.0 * k * heft, 2.0 * k * heft);
+        p.add(egui::Shape::convex_polygon(
+            vec![butt + n * w0, tip + n * w1, tip - n * w1, butt - n * w0],
+            PANEL,
+            Stroke::NONE,
+        ));
+        p.circle_filled(tip, if small { 6.0 * k } else { 5.2 * k }, PANEL);
+    }
 }
 
 fn meter(ui: &mut egui::Ui, level: f32) {

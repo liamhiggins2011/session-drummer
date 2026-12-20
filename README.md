@@ -11,12 +11,13 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 ## What's in it
 
 - 28 drummers across 17 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets.
-- An XY pad for simple to complex and soft to loud, plus knobs for fills and swing.
-- Per-section controls: push/pull, ghost notes, open or closed hi-hat, humanize, bar-to-bar variation and dynamics. There are also per-kit-piece pattern sliders.
+- An XY pad for simple to complex and soft to loud, plus knobs for fills and swing. Swing can sit on 8ths or 16ths, and the feel can be half time, normal, double time or Auto, which picks from the song's tempo.
+- Per-section controls: fill complexity, push/pull, ghost notes, open or closed hi-hat, humanize, bar-to-bar variation and dynamics. There are also per-kit-piece pattern sliders. Copy one section's settings and paste them onto another.
+- **Find by pattern:** click in the kick and snare you have in mind, and the closest drummers and beats are listed. Click one to use it.
 - **Describe the sound** in your own words ("a laid-back 70s chorus with more ghost notes", "the whole song in 7/8, tight and machine-like") and the drummer's controls change to match. It works offline with built-in keyword matching, with a model running locally in [Ollama](https://ollama.com) (nothing leaves your computer), or with Claude using your own Anthropic API key or `ant auth login` sign-in. It only moves the controls, so the grooves are still the drummer's own, and Ctrl+Z undoes section changes.
 - Edit the beat by hand in the pattern view, like Logic's Drummer: click a cell to go from nothing to a soft hit to a hard hit and back. Step through the bars of a section with ◀ ▶. The drummer still adds the feel, timing and fine dynamics.
 - Song sections (intro, verse, chorus, bridge, outro) with crash on entry, count-in, fills into the next section and stop endings.
-- A built-in kit of 130 hits from the Salamander Drumkit, with velocity layers and alternate takes so repeated hits don't sound identical.
+- A built-in kit of 168 hits from the Salamander Drumkit, with velocity layers and alternate takes so repeated hits don't sound identical.
 - A synth kit with a "sound era" picker from the 60s to the 20s that changes tuning, room, gated reverb and tape.
 - Point it at your own drums if you'd rather use those: a [DrumGizmo](https://drumgizmo.org) kit (its multi-microphone recordings are mixed down to stereo), a [Hydrogen](http://hydrogen-music.org) kit, an SFZ kit, or any folder of WAV, FLAC, AIFF, OGG or MP3 drum samples named by drum.
 
