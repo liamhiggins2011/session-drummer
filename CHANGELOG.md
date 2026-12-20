@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-20
 
 ### New
 - **Find by pattern.** "Find by pattern…" above the drummers opens a grid:
