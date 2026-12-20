@@ -161,6 +161,30 @@ pub enum TimeFeel {
     Half,
     Normal,
     Double,
+    /// Like Logic's "Automatic": half time or double time when the song's
+    /// tempo is far from the tempo the drummer's style is played at.
+    Auto,
+}
+
+impl TimeFeel {
+    /// What `Auto` plays at `tempo` for a style written around `style_tempo`.
+    pub fn resolve(self, style_tempo: f32, tempo: f32) -> TimeFeel {
+        if self != TimeFeel::Auto {
+            return self;
+        }
+        let ratio = tempo / style_tempo.max(1.0);
+        if ratio > 1.6 {
+            TimeFeel::Half
+        } else if ratio < 0.62 {
+            TimeFeel::Double
+        } else {
+            TimeFeel::Normal
+        }
+    }
+}
+
+fn half() -> f32 {
+    0.5
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -198,6 +222,12 @@ pub struct Perf {
     pub crash_entry: bool,
     pub count_in: bool,
     pub ending: Ending,
+    /// How busy the fills are, apart from how often they come (`fills`).
+    #[serde(default = "half")]
+    pub fill_complexity: f32,
+    /// Swing on 16ths (true) or 8ths (false); None = the drummer's own.
+    #[serde(default)]
+    pub swing16: Option<bool>,
 }
 
 impl Perf {
@@ -223,6 +253,8 @@ impl Perf {
             crash_entry: true,
             count_in: false,
             ending: Ending::Fill,
+            fill_complexity: 0.5,
+            swing16: None,
         }
     }
 }
@@ -1617,7 +1649,7 @@ fn vary(var: u8, complexity: f32) -> usize {
 fn feel_pattern(pat: &str, feel: TimeFeel, bar: u32, step: usize) -> u8 {
     let n = pat.len();
     match feel {
-        TimeFeel::Normal => ch(pat, step),
+        TimeFeel::Normal | TimeFeel::Auto => ch(pat, step),
         TimeFeel::Double => ch(pat, step * 2),
         TimeFeel::Half => {
             if step % 2 == 1 {
@@ -1997,7 +2029,8 @@ fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize
         }
     };
     // busier players and busier settings reach for denser cells
-    let mut busy = (0.25 + 0.55 * cx + 0.3 * style.fill_busy).clamp(0.0, 1.0);
+    let fc = perf.fill_complexity - 0.5;
+    let mut busy = (0.25 + 0.55 * cx + 0.3 * style.fill_busy + 0.8 * fc).clamp(0.0, 1.0);
     if build {
         busy = (busy + 0.25).min(1.0);
     }
@@ -2036,7 +2069,7 @@ fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize
             };
             let v = shape * accent * loud_scale;
             let piece = drum_at(pos);
-            if j == 0 && rng.chance(0.12 + 0.35 * cx * style.fill_busy) {
+            if j == 0 && rng.chance((0.12 + 0.35 * cx * style.fill_busy + 0.3 * fc).max(0.0)) {
                 b.flam(s, piece, v);
             } else {
                 b.hit(s, piece, v);
@@ -2160,6 +2193,78 @@ fn two_hands(hits: &mut Vec<(u8, Piece, f32, i16)>) {
 }
 
 /// Render the whole song (all sections) into time-sorted notes.
+/// A kick and snare figure found by `find_grooves`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrooveMatch {
+    pub style: usize,
+    /// Index into the style's `kicks`/`snares` (the Kick & Snare pattern).
+    pub pattern: usize,
+    /// 0..=1, how closely it matches what was drawn.
+    pub score: f32,
+}
+
+/// Search every drummer's 4/4 kick and snare patterns for the one closest to
+/// a drawn 16th-note bar (like Tap2Find / Grid Search). A drawn hit on a
+/// ghost note counts as half a match, ghost notes left undrawn don't count
+/// against it, and a match on the beat counts more than one off it.
+pub fn find_grooves(kick: &[bool; 16], snare: &[bool; 16], max: usize) -> Vec<GrooveMatch> {
+    let hit = |c: u8| -> f32 {
+        match c {
+            b'X' | b'x' => 1.0,
+            b'g' => 0.5,
+            _ => 0.0,
+        }
+    };
+    let lane = |drawn: &[bool; 16], pat: &str| -> (f32, f32) {
+        let (mut both, mut any) = (0.0, 0.0);
+        for (i, &d) in drawn.iter().enumerate() {
+            let w = if i % 4 == 0 { 1.5 } else { 1.0 };
+            let c = ch(pat, i);
+            if c == b'g' && !d {
+                // ghost notes are decoration you can't draw: no penalty
+                continue;
+            }
+            let h = hit(c);
+            let d = if d { 1.0 } else { 0.0 };
+            both += w * f32::min(d, h);
+            any += w * f32::max(d, h);
+        }
+        (both, any)
+    };
+    let mut out = Vec::new();
+    if !kick.iter().chain(snare).any(|&b| b) {
+        return out;
+    }
+    for (si, st) in STYLES.iter().enumerate() {
+        let mut best: Option<GrooveMatch> = None;
+        for v in 0..5 {
+            let (kb, ka) = lane(kick, st.kicks[v]);
+            let (sb, sa) = lane(snare, st.snares[v]);
+            let score = if ka + sa > 0.0 { (kb + sb) / (ka + sa) } else { 0.0 };
+            if best.is_none_or(|b| score > b.score) {
+                best = Some(GrooveMatch { style: si, pattern: v, score });
+            }
+        }
+        out.extend(best);
+    }
+    // one row per drummer, best first; ties keep roster order
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    out.truncate(max);
+    out
+}
+
+/// The Kick & Snare slider value that plays `pattern` at this complexity,
+/// and the complexity to use if the slider alone can't reach it.
+pub fn var_for_pattern(pattern: usize, complexity: f32) -> (u8, f32) {
+    let shift = ((complexity - 0.5) * 2.2).round() as i32;
+    let v = pattern as i32 - shift;
+    if (0..=4).contains(&v) {
+        (v as u8, complexity)
+    } else {
+        (pattern as u8, 0.5)
+    }
+}
+
 pub fn render_song(style: &Style, sections: &[Section]) -> Vec<Ev> {
     render_song_at(style, sections, style.tempo)
 }
@@ -2175,7 +2280,14 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
     // the drummer's identity seeds their personal pocket and drift
     let who = style.drummer.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     for (si, sec) in sections.iter().enumerate() {
-        let perf = &sec.perf;
+        let resolved;
+        let perf = if sec.perf.feel == TimeFeel::Auto {
+            resolved = Perf { feel: sec.perf.feel.resolve(style.tempo, tempo), ..sec.perf.clone() };
+            &resolved
+        } else {
+            &sec.perf
+        };
+        let swing16 = perf.swing16.unwrap_or(style.swing16);
         let meter = sec.meter;
         let n = meter.steps();
         let g = meter.group();
@@ -2259,9 +2371,9 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 let off = if off < 0 { off as f32 * tempo / 116.0 } else { off as f32 };
                 let mut t = (bar_tick + s * STEP) as f32 + off;
                 // 6/8 already lilts in threes; swing only straight meters
-                let swung = !meter.compound() && if style.swing16 { s % 2 == 1 } else { s % 4 == 2 };
+                let swung = !meter.compound() && if swing16 { s % 2 == 1 } else { s % 4 == 2 };
                 if swung {
-                    t += perf.swing * if style.swing16 { 40.0 } else { 80.0 };
+                    t += perf.swing * if swing16 { 40.0 } else { 80.0 };
                 }
                 t += perf.push * 10.0;
                 // genre pocket: grunge and sludge drag the backbeat for weight,
@@ -2673,5 +2785,68 @@ mod edit_tests {
         let hard = vel(&secs);
         secs[0].edits[0].level = 1;
         assert!(vel(&secs) + 20 < hard, "soft hit isn't softer");
+    }
+
+    #[test]
+    fn auto_feel_follows_the_tempo() {
+        assert_eq!(TimeFeel::Auto.resolve(100.0, 100.0), TimeFeel::Normal);
+        assert_eq!(TimeFeel::Auto.resolve(90.0, 180.0), TimeFeel::Half);
+        assert_eq!(TimeFeel::Auto.resolve(140.0, 70.0), TimeFeel::Double);
+        assert_eq!(TimeFeel::Half.resolve(100.0, 100.0), TimeFeel::Half);
+        let st = &STYLES[0];
+        let fast = st.tempo * 2.0;
+        let auto = render_song_at(st, &tests::song(st, Meter::Four, |p| p.feel = TimeFeel::Auto), fast);
+        let half = render_song_at(st, &tests::song(st, Meter::Four, |p| p.feel = TimeFeel::Half), fast);
+        assert_eq!(format!("{auto:?}"), format!("{half:?}"));
+        let normal = render_song_at(st, &tests::song(st, Meter::Four, |p| p.feel = TimeFeel::Normal), st.tempo);
+        let auto = render_song_at(st, &tests::song(st, Meter::Four, |p| p.feel = TimeFeel::Auto), st.tempo);
+        assert_eq!(format!("{auto:?}"), format!("{normal:?}"));
+    }
+
+    #[test]
+    fn pattern_search_finds_each_drummers_own_beat() {
+        for (si, st) in STYLES.iter().enumerate() {
+            for v in 0..5 {
+                let on = |pat: &str| -> [bool; 16] { std::array::from_fn(|i| matches!(ch(pat, i), b'X' | b'x')) };
+                let found = find_grooves(&on(st.kicks[v]), &on(st.snares[v]), STYLES.len());
+                let top = found[0].score;
+                let mine = found.iter().find(|m| m.style == si).expect("every drummer is ranked");
+                assert!(mine.score >= top - 1e-6, "{} beat {v}: {} < top {}", st.drummer, mine.score, top);
+            }
+        }
+        assert!(find_grooves(&[false; 16], &[false; 16], 5).is_empty());
+        assert_eq!(find_grooves(&[true; 16], &[true; 16], 3).len(), 3);
+    }
+
+    #[test]
+    fn pattern_choice_survives_the_complexity_shift() {
+        for pattern in 0..5 {
+            for cx in [0.0, 0.2, 0.45, 0.5, 0.7, 1.0] {
+                let (var, c) = var_for_pattern(pattern, cx);
+                assert!(var <= 4);
+                assert_eq!(vary(var, c), pattern, "pattern {pattern} at complexity {cx}");
+            }
+        }
+    }
+
+    #[test]
+    fn old_songs_load_without_the_new_settings() {
+        let mut v = serde_json::to_value(Perf::for_style(&STYLES[0])).unwrap();
+        let m = v.as_object_mut().unwrap();
+        m.remove("fill_complexity");
+        m.remove("swing16");
+        let p: Perf = serde_json::from_value(v).unwrap();
+        assert_eq!(p.fill_complexity, 0.5);
+        assert_eq!(p.swing16, None);
+    }
+
+    #[test]
+    fn swing_grid_and_fill_complexity_change_the_part() {
+        let st = STYLES.iter().find(|s| !s.swing16).unwrap();
+        let r = |f: &dyn Fn(&mut Perf)| format!("{:?}", render_song(st, &tests::song(st, Meter::Four, |p| { p.swing = 0.8; f(p) })));
+        assert_eq!(r(&|_| {}), r(&|p| p.swing16 = Some(false)), "None should mean the drummer's own grid");
+        assert_ne!(r(&|p| p.swing16 = Some(false)), r(&|p| p.swing16 = Some(true)));
+        let busy = |fc: f32| render_song(st, &tests::song(st, Meter::Four, |p| { p.fills = 1.0; p.fill_complexity = fc })).len();
+        assert!(busy(1.0) > busy(0.0), "busy fills {} vs simple {}", busy(1.0), busy(0.0));
     }
 }
