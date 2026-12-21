@@ -24,6 +24,9 @@ mod samples;
 mod synth;
 #[path = "../../src/describe.rs"]
 mod describe;
+#[path = "../../src/listen/mod.rs"]
+#[allow(dead_code)] // "Listen to a song" is standalone-only for now (phase 2 brings it here)
+mod listen;
 #[path = "../../src/ui.rs"]
 #[allow(dead_code)]
 mod ui;

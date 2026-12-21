@@ -228,6 +228,10 @@ pub struct Perf {
     /// Swing on 16ths (true) or 8ths (false); None = the drummer's own.
     #[serde(default)]
     pub swing16: Option<bool>,
+    /// Kick plays where the heard bass plays (`Section::follow`), like
+    /// Logic's "Follow Rhythm Of".
+    #[serde(default)]
+    pub follow_rhythm: bool,
 }
 
 impl Perf {
@@ -255,6 +259,7 @@ impl Perf {
             ending: Ending::Fill,
             fill_complexity: 0.5,
             swing16: None,
+            follow_rhythm: false,
         }
     }
 }
@@ -1268,6 +1273,14 @@ pub struct Section {
     /// adds the feel, timing and fine dynamics.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<HitEdit>,
+    /// Bass onsets heard in each bar of this section ("Listen to a song"):
+    /// bit s = step s. Used when `Perf::follow_rhythm` is on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow: Vec<u32>,
+    /// Bars (0-based, within the section) where the heard song ends a
+    /// phrase; the drummer's mid-section fills go there instead of every 4.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phrase_ends: Vec<u32>,
 }
 
 /// The MIDI note each drum is sent on (index = `Piece::idx`).
@@ -1662,7 +1675,10 @@ fn feel_pattern(pat: &str, feel: TimeFeel, bar: u32, step: usize) -> u8 {
 }
 
 /// One bar's groove (no fill). `fill_from` = step where a fill takes over.
-fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32, fill_from: usize, b: &mut Bar) {
+/// `follow`: the heard bass onsets for this bar, which the kick plays instead
+/// of the drummer's own kick pattern.
+#[allow(clippy::too_many_arguments)]
+fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32, fill_from: usize, follow: Option<u32>, b: &mut Bar) {
     let n = meter.steps();
     let bb = meter.backbeats();
     let cx = perf.complexity;
@@ -1683,7 +1699,7 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
         let (kick, snare, _) = meter_patterns(style, meter, ki, kv, hv);
         let (kick, snare) = (kick.as_str(), snare.as_str());
         // end-of-phrase pickup into the next bar
-        if fill_from == n && bar % 4 == 3 && rng.chance(perf.variation * (0.3 + 0.5 * loud)) {
+        if follow.is_none() && fill_from == n && bar % 4 == 3 && rng.chance(perf.variation * (0.3 + 0.5 * loud)) {
             if rng.chance(0.5) {
                 b.hit(n - 1, Piece::Kick, 92.0 * loud_scale);
             } else {
@@ -1693,7 +1709,12 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
         }
         let use_stick = style.soft_sidestick && loud < 0.3;
         for s in 0..n {
-            let k = feel_pattern(kick, perf.feel, bar, s);
+            let k = match follow {
+                // the bass's rhythm is in real steps, whatever the feel
+                Some(mask) if mask >> s & 1 == 1 => if s == 0 { b'X' } else { b'x' },
+                Some(_) => b'.',
+                None => feel_pattern(kick, perf.feel, bar, s),
+            };
             let sn = if perf.feel == TimeFeel::Half {
                 // half time: one backbeat on 3
                 if s == n / 2 { b'X' } else if ch(snare, s) == b'g' { b'g' } else { b'.' }
@@ -1708,7 +1729,7 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
             }
             if k != b'.' {
                 b.hit(s, Piece::Kick, (base_vel(k).max(96.0)) * loud_scale);
-            } else if s % 4 != 0 && sn == b'.' && rng.chance(cx * cx * 0.18) {
+            } else if follow.is_none() && s % 4 != 0 && sn == b'.' && rng.chance(cx * cx * 0.18) {
                 b.hit(s, Piece::Kick, 70.0 * loud_scale);
             }
             match sn {
@@ -2299,6 +2320,9 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
         for bar in 0..sec.bars {
             let mut rng = Rng::new(sec.seed ^ ((bar as u64) << 20) ^ ((style.drummer.len() as u64) << 40));
             let last = bar + 1 == sec.bars;
+            // phrases end every 4 bars, or where the heard song ends them
+            let phrase_end = if sec.phrase_ends.is_empty() { (bar + 1) % 4 == 0 } else { sec.phrase_ends.contains(&bar) };
+            let follow = (perf.follow_rhythm && !sec.follow.is_empty()).then(|| sec.follow[bar as usize % sec.follow.len()]).filter(|&m| m != 0);
             // fill decision
             let mut fill_from = n;
             if last && perf.fills > 0.12 {
@@ -2315,9 +2339,9 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 if trend > 0.25 && fill_from > n - 2 * g {
                     fill_from = n.saturating_sub(2 * g);
                 }
-            } else if !last && (bar + 1) % 4 == 0 && perf.fills > 0.5 && rng.chance((perf.fills - 0.5) * 1.6) {
+            } else if !last && phrase_end && perf.fills > 0.5 && rng.chance((perf.fills - 0.5) * 1.6) {
                 fill_from = if perf.fills > 0.8 { n / 2 } else { n - g };
-            } else if !last && (bar + 1) % 2 == 0 && perf.fills > 0.85 && rng.chance(0.4) {
+            } else if !last && sec.phrase_ends.is_empty() && (bar + 1) % 2 == 0 && perf.fills > 0.85 && rng.chance(0.4) {
                 fill_from = n - 2;
             }
             let mut hits: Vec<(u8, Piece, f32, i16)> = Vec::new();
@@ -2341,7 +2365,7 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                     }
                     b.hit(0, Piece::Snare, 110.0 * loud_scale);
                 } else {
-                    groove_bar(style, perf, meter, &mut rng, bar, fill_from, &mut b);
+                    groove_bar(style, perf, meter, &mut rng, bar, fill_from, follow, &mut b);
                     if fill_from < n {
                         fill_bar(style, perf, meter, &mut rng, fill_from, if last { trend } else { 0.0 }, &mut b);
                     }
@@ -2549,7 +2573,7 @@ mod tests {
                 if i == 4 {
                     perf.ending = Ending::Stop;
                 }
-                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new() }
+                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() }
             })
             .collect()
     }
@@ -2835,9 +2859,18 @@ mod edit_tests {
         let m = v.as_object_mut().unwrap();
         m.remove("fill_complexity");
         m.remove("swing16");
+        m.remove("follow_rhythm");
         let p: Perf = serde_json::from_value(v).unwrap();
         assert_eq!(p.fill_complexity, 0.5);
         assert_eq!(p.swing16, None);
+        assert!(!p.follow_rhythm);
+        // a 0.8.0 section has no heard bars
+        let sec: Section = serde_json::from_str(&format!(
+            r#"{{"name":"Verse","bars":8,"seed":1,"perf":{}}}"#,
+            serde_json::to_string(&p).unwrap()
+        ))
+        .unwrap();
+        assert!(sec.follow.is_empty() && sec.phrase_ends.is_empty());
     }
 
     #[test]
@@ -2848,5 +2881,29 @@ mod edit_tests {
         assert_ne!(r(&|p| p.swing16 = Some(false)), r(&|p| p.swing16 = Some(true)));
         let busy = |fc: f32| render_song(st, &tests::song(st, Meter::Four, |p| { p.fills = 1.0; p.fill_complexity = fc })).len();
         assert!(busy(1.0) > busy(0.0), "busy fills {} vs simple {}", busy(1.0), busy(0.0));
+    }
+
+    #[test]
+    fn kick_follows_the_heard_bass() {
+        let st = &STYLES[0];
+        let mut secs = tests::song(st, Meter::Four, |p| { p.fills = 0.0; p.count_in = false; p.crash_entry = false; p.follow_rhythm = true; });
+        secs.truncate(1);
+        secs[0].bars = 4;
+        secs[0].perf.count_in = false;
+        let mask: u32 = (1 << 0) | (1 << 3) | (1 << 6) | (1 << 11);
+        secs[0].follow = vec![mask, mask, 0, mask];
+        let evs = render_song(st, &secs);
+        let kicks = |bar: u32| -> Vec<u32> {
+            let mut v: Vec<u32> = evs.iter().filter(|e| e.piece == Piece::Kick && e.tick >= bar * 1920 && e.tick < (bar + 1) * 1920).map(|e| ((e.tick + STEP / 2) / STEP) % 16).collect();
+            v.dedup();
+            v
+        };
+        assert_eq!(kicks(0), vec![0, 3, 6, 11]);
+        assert_eq!(kicks(1), vec![0, 3, 6, 11]);
+        // a bar where the bass rests keeps the drummer's own kick
+        let own = render_song(st, &{ let mut s = secs.clone(); s[0].perf.follow_rhythm = false; s });
+        let own2: Vec<u32> = own.iter().filter(|e| e.piece == Piece::Kick && e.tick >= 2 * 1920 && e.tick < 3 * 1920).map(|e| e.tick).collect();
+        let fol2: Vec<u32> = evs.iter().filter(|e| e.piece == Piece::Kick && e.tick >= 2 * 1920 && e.tick < 3 * 1920).map(|e| e.tick).collect();
+        assert_eq!(own2, fol2);
     }
 }

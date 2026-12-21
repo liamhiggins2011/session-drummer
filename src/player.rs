@@ -42,6 +42,41 @@ pub struct Shared {
     pub cue: Option<Cue>,
     /// Each section's range and hits, ready for a cue (built with the song).
     pub cue_tracks: Arc<Vec<((u32, u32), Arc<Vec<Ev>>)>>,
+    /// The song the drummer listened to, played along under the drums.
+    pub song: Option<Arc<SongAudio>>,
+    pub song_on: bool,
+    pub song_vol: f32,
+}
+
+/// A recording to play along with: 16-bit stereo, lined up so the song's
+/// first downbeat (`start`, seconds) falls on tick 0, at the heard `tempo`.
+pub struct SongAudio {
+    pub data: Vec<i16>,
+    pub sr: f32,
+    pub start: f32,
+    pub tempo: f32,
+}
+
+impl SongAudio {
+    pub fn new(stereo: &[f32], sr: f32, start: f32, tempo: f32) -> SongAudio {
+        SongAudio { data: stereo.iter().map(|x| (x * 32767.0).clamp(-32768.0, 32767.0) as i16).collect(), sr, start, tempo }
+    }
+
+    /// The song at the drummer's position (ticks), linearly interpolated.
+    /// At another tempo than the heard one it plays faster or slower.
+    pub fn at(&self, ticks: f64) -> (f32, f32) {
+        let secs = self.start as f64 + ticks / PPQ as f64 * 60.0 / self.tempo as f64;
+        let x = secs * self.sr as f64;
+        if x < 0.0 {
+            return (0.0, 0.0);
+        }
+        let i = x as usize;
+        let fr = (x - i as f64) as f32;
+        let get = |k: usize, c: usize| self.data.get(k * 2 + c).copied().unwrap_or(0) as f32 / 32768.0;
+        let l = get(i, 0) + (get(i + 1, 0) - get(i, 0)) * fr;
+        let r = get(i, 1) + (get(i + 1, 1) - get(i, 1)) * fr;
+        (l, r)
+    }
 }
 
 /// A section the DAW asked for with a MIDI note, like a Logic Drummer region.
@@ -93,6 +128,9 @@ impl Shared {
             trim: [1.0; 6],
             cue: None,
             cue_tracks: Arc::new(Vec::new()),
+            song: None,
+            song_on: true,
+            song_vol: 0.7,
         }
     }
 }
@@ -187,7 +225,13 @@ impl Player {
             }
             let (l, r) = self.kit.next(sr, sh.era);
             let g = sh.volume * 0.55;
-            let (l, r) = ((l * g).tanh(), (r * g).tanh());
+            let (mut l, mut r) = ((l * g).tanh(), (r * g).tanh());
+            if sh.playing && sh.song_on
+                && let Some(song) = &sh.song {
+                    let (a, b) = song.at(sh.pos);
+                    l += a * sh.song_vol;
+                    r += b * sh.song_vol;
+                }
             if self.want_stems {
                 for (k, (a, b)) in self.kit.stems.iter().enumerate() {
                     self.stems[f * 12 + k * 2] = (a * g).tanh();
@@ -221,6 +265,29 @@ impl Player {
     }
 }
 
+
+#[cfg(test)]
+mod song_tests {
+    use super::*;
+
+    #[test]
+    fn song_lines_up_with_the_first_downbeat() {
+        // one click per second at 60 bpm, the first downbeat 0.5 s in
+        let sr = 1000.0;
+        let mut st = vec![0.0f32; 2 * 4000];
+        for k in 0..4 {
+            let i = 500 + k * 1000;
+            st[2 * i] = 0.5;
+            st[2 * i + 1] = 0.5;
+        }
+        let song = SongAudio::new(&st, sr, 0.5, 60.0);
+        for beat in 0..3 {
+            let (l, _) = song.at((beat * PPQ) as f64);
+            assert!((l - 0.5).abs() < 0.01, "beat {beat}: {l}");
+        }
+        assert_eq!(song.at(PPQ as f64 / 2.0).0, 0.0);
+    }
+}
 
 #[cfg(test)]
 mod tests {

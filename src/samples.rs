@@ -200,6 +200,12 @@ fn decode(path: &Path, max_secs: f32) -> Option<Sample> {
     Src::File(path.to_path_buf()).decode(max_secs).map(|r| finish(r, 1.0))
 }
 
+/// A whole song for listening to: interleaved stereo float and its sample
+/// rate, up to `max_secs` long.
+pub fn decode_song(path: &Path, max_secs: f32) -> Option<(Vec<f32>, f32)> {
+    Src::File(path.to_path_buf()).decode(max_secs).map(|r| (r.data, r.sr))
+}
+
 const AUDIO_EXT: [&str; 6] = ["wav", "flac", "aif", "aiff", "ogg", "mp3"];
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {

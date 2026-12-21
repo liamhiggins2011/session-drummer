@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Listen to a song** (standalone app). "Listen to a song…" on the song bar
+  takes a WAV, FLAC, AIFF, OGG or MP3: a mix, a demo without drums, or a bass
+  or guitar stem. In about a second the drummer hears its tempo and bar
+  lines, finds its sections (Intro, Verse, Chorus, Bridge, Outro) and how
+  loud and busy each is, and lays the song out to match. Fills land where
+  the song's phrases end.
+  - **Play with song** plays the recording under the drums, lined up on its
+    first downbeat, with its own volume.
+  - The waveform runs along the timeline; drag the line between two
+    sections to move a boundary the analysis got wrong.
+  - **Follow rhythm** (per section): the kick plays where the bass plays.
+  - **½× / 2×** when it locked onto double or half time; "tempo drifts"
+    warns when a song wasn't played to a click.
+  - Analysis is all in Rust on your computer: spectral-flux onsets,
+    Ellis's dynamic-programming beat tracker and Foote novelty for the form.
+    Nothing is uploaded and there's no AI model.
+- `session-drummer --analyse <song> [bpm]` prints what it hears as JSON, and
+  `--play-along <song> <folder> [drummer] [follow|own] [bpm]` writes the song
+  with the drummer mixed in, plus the drums as MIDI.
+
 ## 0.8.0 — 2026-12-20
 
 ### New
