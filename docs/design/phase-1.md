@@ -1,6 +1,6 @@
 # Phase 1 design: listen to a file
 
-Status: **built, at the checkpoint** (approved 2026-12-20; results at the end). Brief: `docs/prompts/listen.md`. Background: `docs/research/improvement-ideas.md` §1.1 and §3.
+Status: **shipped in 0.9.0** (design approved 2026-12-20; the user said to carry on past the checkpoint before giving a listening verdict or the answer key, so the 4-of-5 score is still open; results at the end). Brief: `docs/prompts/listen.md`. Background: `docs/research/improvement-ideas.md` §1.1 and §3.
 
 ## What the user gets
 

@@ -3672,7 +3672,7 @@ dependencies = [
 
 [[package]]
 name = "session-drummer"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "cpal",
  "eframe",
@@ -3691,7 +3691,7 @@ dependencies = [
 
 [[package]]
 name = "session_drummer_plugin"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "nih_plug",
  "nih_plug_egui",

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-20
 
 ### New
 - **Listen to a song** (standalone app). "Listen to a song…" on the song bar
