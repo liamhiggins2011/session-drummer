@@ -2,7 +2,7 @@
 
 use crate::engine::{self, Engine, MidiMsg, PortChoice};
 use crate::groove::*;
-use crate::{describe, drummap, midifile, samples, synth};
+use crate::{describe, drummap, listen, midifile, samples, synth};
 use crate::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,12 +39,24 @@ pub struct App {
     ports: Vec<String>,
     port: PortChoice,
     status: String,
+    /// Plug-in only: the host lets us set its tempo (REAPER).
+    pub host_can_set_tempo: bool,
+    /// Plug-in only: a tempo for the host to take on, picked up by the plug-in.
+    pub host_tempo_request: Option<f32>,
+    /// A tempo just asked of the host, shown until the host reports it.
+    tempo_hold: Option<(f32, std::time::Instant)>,
     pub shot: Option<String>,
     sample_status: std::sync::Arc<std::sync::Mutex<String>>,
     hat_file: Option<std::path::PathBuf>,
     pub frames: u32,
     pub shot_sent: bool,
     mixer_view: bool,
+    /// "Listen to a song": what was heard, the analysis in flight, the
+    /// section lengths last sliced from it, and a boundary being dragged.
+    heard: Option<listen::Heard>,
+    listen_job: Option<ListenJob>,
+    listen_layout: Vec<u32>,
+    drag_edge: Option<usize>,
     /// Section settings copied with "Copy settings", for "Paste settings".
     clip: Option<Perf>,
     /// "Find by pattern": the window and the kick and snare drawn in it.
@@ -215,7 +227,12 @@ pub struct Saved {
     /// MIDI note per drum (Piece order); absent = General MIDI.
     #[serde(default)]
     pub drum_map: Option<Vec<u8>>,
+    /// What "Listen to a song" heard, if the song came from a recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<listen::Heard>,
 }
+
+type ListenJob = Arc<std::sync::Mutex<Option<Result<(listen::Heard, Vec<f32>, f32), String>>>>;
 
 pub fn default_song(style: &Style) -> Vec<Section> {
     let mk = |name: &str, bars: u32, x: f32, y: f32, fills: f32, cym: u8, seed: u64, f: &dyn Fn(&mut Perf)| {
@@ -225,7 +242,7 @@ pub fn default_song(style: &Style) -> Vec<Section> {
         perf.fills = fills;
         perf.cymbals.var = cym.max(perf.cymbals.var);
         f(&mut perf);
-        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new() }
+        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() }
     };
     vec![
         mk("Intro", 4, 0.3, 0.4, 0.3, 0, 11, &|_| {}),
@@ -279,12 +296,19 @@ impl App {
             ports: if shot.is_none() && !engine::PLUGIN { engine::list_ports() } else { Vec::new() },
             port,
             status: String::new(),
+            host_can_set_tempo: false,
+            host_tempo_request: None,
+            tempo_hold: None,
             shot,
             sample_status: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             hat_file: None,
             frames: 0,
             shot_sent: false,
             mixer_view: false,
+            heard: None,
+            listen_job: None,
+            listen_layout: Vec::new(),
+            drag_edge: None,
             clip: None,
             find_open: false,
             find_kick: [false; 16],
@@ -327,6 +351,18 @@ impl App {
             app.loop_mode = LoopMode::Song;
             app.engine.shared.lock().unwrap().loop_on = false;
         }
+        // screenshots of a heard song (`SESSION_DRUMMER_LISTEN=song.wav --screenshot …`)
+        if app.shot.is_some()
+            && let Ok(p) = std::env::var("SESSION_DRUMMER_LISTEN") {
+                let p = std::path::PathBuf::from(p);
+                match (listen::analyse(&p, None), samples::decode_song(&p, 900.0)) {
+                    (Ok(h), Some((st, sr))) => {
+                        app.apply_heard(h, &st, sr);
+                        app.sel = 1.min(app.sections.len() - 1);
+                    }
+                    (r, _) => eprintln!("SESSION_DRUMMER_LISTEN: {:?}", r.err()),
+                }
+            }
         // screenshots of the pattern search (`SESSION_DRUMMER_FIND=1 --screenshot …`)
         if app.shot.is_some() && std::env::var("SESSION_DRUMMER_FIND").is_ok() {
             app.find_open = true;
@@ -365,6 +401,7 @@ impl App {
             mix: Some(sh.mix),
             zoom: Some(self.zoom),
             drum_map: (sh.drum_map != gm_map()).then(|| sh.drum_map.to_vec()),
+            heard: self.heard.clone(),
         }
     }
 
@@ -407,7 +444,122 @@ impl App {
         }
         let file = s.hat_file.as_ref().map(std::path::PathBuf::from);
         self.set_hat(s.hat_mode, file);
+        self.heard = s.heard.clone();
+        self.listen_layout = self.sections.iter().map(|s| s.bars).collect();
+        self.load_song_audio();
         self.sync();
+    }
+
+    /// Put the heard recording back under the drums (after a restart).
+    fn load_song_audio(&self) {
+        let shared = self.engine.shared.clone();
+        let Some(h) = self.heard.clone() else {
+            shared.lock().unwrap().song = None;
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Some((st, sr)) = samples::decode_song(&h.source, 15.0 * 60.0) {
+                shared.lock().unwrap().song = Some(Arc::new(crate::player::SongAudio::new(&st, sr, h.first_downbeat(), h.tempo)));
+            }
+        });
+    }
+
+    /// Analyse a recording on a worker thread (`tempo` forces the tempo).
+    fn start_listen(&mut self, path: std::path::PathBuf, tempo: Option<f32>) {
+        let job: ListenJob = Arc::new(std::sync::Mutex::new(None));
+        let out = job.clone();
+        std::thread::spawn(move || {
+            let r = listen::analyse(&path, tempo).and_then(|h| {
+                let (st, sr) = samples::decode_song(&path, 15.0 * 60.0).ok_or("Couldn't read that file as audio")?;
+                Ok((h, st, sr))
+            });
+            *out.lock().unwrap() = Some(r.map_err(|e| e.to_string()));
+        });
+        self.listen_job = Some(job);
+        self.status = "Listening…".into();
+    }
+
+    /// Lay the song out from what was heard and play the recording along.
+    fn apply_heard(&mut self, h: listen::Heard, stereo: &[f32], sr: f32) {
+        self.sections = listen::to_sections(&h, self.st());
+        self.listen_layout = self.sections.iter().map(|s| s.bars).collect();
+        self.sel = 0;
+        self.tempo = h.tempo;
+        {
+            let mut sh = self.engine.shared.lock().unwrap();
+            sh.song = Some(Arc::new(crate::player::SongAudio::new(stereo, sr, h.first_downbeat(), h.tempo)));
+            sh.song_on = true;
+            sh.follow_host = false;
+            sh.seek = Some(0.0);
+        }
+        self.loop_mode = LoopMode::Song;
+        let name = h.source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.status = format!("Heard {name}: {:.1} bpm, {} bars, {} sections. Drag a boundary on the song to fix it.", h.tempo, h.bars(), h.sections.len());
+        self.heard = Some(h);
+    }
+
+    /// Finished analysis, and keeping each section's heard bars in step
+    /// with its length.
+    fn listen_poll(&mut self) {
+        let done = self.listen_job.as_ref().and_then(|j| j.lock().unwrap().take());
+        if let Some(r) = done {
+            self.listen_job = None;
+            match r {
+                Ok((h, st, sr)) => self.apply_heard(h, &st, sr),
+                Err(e) => self.status = e,
+            }
+        }
+        if let Some(h) = &self.heard {
+            let layout: Vec<u32> = self.sections.iter().map(|s| s.bars).collect();
+            if layout != self.listen_layout {
+                listen::reslice(h, &mut self.sections);
+                self.listen_layout = layout;
+            }
+        }
+    }
+
+    /// The row under the timeline once a song has been heard.
+    fn heard_row(&mut self, ui: &mut egui::Ui) {
+        let Some(h) = self.heard.clone() else { return };
+        ui.horizontal(|ui| {
+            let name = h.source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            ui.label(egui::RichText::new("HEARD").small().strong().color(DIM));
+            ui.label(egui::RichText::new(&name).small().color(TEXT)).on_hover_text(h.source.display().to_string());
+            ui.label(egui::RichText::new(format!("{:.1} bpm · {}/4", h.tempo, h.beats_per_bar)).small().color(DIM));
+            let busy = self.listen_job.is_some();
+            if let Some(alt) = h.alt_tempo {
+                let b = egui::Button::new(egui::RichText::new(format!("or {alt:.0} bpm?")).small().color(Color32::BLACK)).fill(ACCENT);
+                if ui.add_enabled(!busy, b).on_hover_text(format!("This song could be counted at {:.0} or {alt:.0} bpm. Click to use {alt:.0}.", h.tempo)).clicked() {
+                    self.start_listen(h.source.clone(), Some(alt));
+                }
+            }
+            if ui.add_enabled(!busy, egui::Button::new("½×").small()).on_hover_text("It locked onto double time: listen again at half this tempo").clicked() {
+                self.start_listen(h.source.clone(), Some(h.tempo / 2.0));
+            }
+            if ui.add_enabled(!busy, egui::Button::new("2×").small()).on_hover_text("It locked onto half time: listen again at twice this tempo").clicked() {
+                self.start_listen(h.source.clone(), Some(h.tempo * 2.0));
+            }
+            if h.drift > 0.05 {
+                ui.label(egui::RichText::new("tempo drifts").small().color(Color32::from_rgb(230, 160, 90)))
+                    .on_hover_text("The song's tempo moves around (it wasn't played to a click), so the drummer only matches it on average");
+            }
+            ui.add_space(8.0);
+            let mut sh = self.engine.shared.lock().unwrap();
+            ui.checkbox(&mut sh.song_on, egui::RichText::new("Play with song").small()).on_hover_text("Play the recording under the drums");
+            ui.add(egui::Slider::new(&mut sh.song_vol, 0.0..=1.0).show_value(false)).on_hover_text("Song volume");
+            drop(sh);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Forget").on_hover_text("Stop using this recording; the sections stay as they are").clicked() {
+                    self.heard = None;
+                    for s in self.sections.iter_mut() {
+                        s.follow.clear();
+                        s.phrase_ends.clear();
+                        s.perf.follow_rhythm = false;
+                    }
+                    self.engine.shared.lock().unwrap().song = None;
+                }
+            });
+        });
     }
 
     /// Re-render notes and push them to the player (used when no window is open).
@@ -478,6 +630,24 @@ impl App {
         &STYLES[self.style]
     }
 
+    /// Change the song's tempo. Following a DAW, the DAW's tempo is changed
+    /// instead when it allows it (REAPER); otherwise says to change it there.
+    /// False when the tempo couldn't be changed.
+    fn set_tempo(&mut self, t: f32) -> bool {
+        let t = t.clamp(40.0, 240.0);
+        let following = { let sh = self.engine.shared.lock().unwrap(); sh.follow_host && sh.host_tempo.is_some() };
+        if following {
+            if !self.host_can_set_tempo {
+                self.status = format!("Set your DAW's tempo to {t:.0} bpm: the drummer follows it (or untick Follow host transport)");
+                return false;
+            }
+            self.host_tempo_request = Some(t);
+            self.tempo_hold = Some((t, std::time::Instant::now()));
+        }
+        self.tempo = t;
+        true
+    }
+
     fn range(&self) -> (u32, u32) {
         match self.loop_mode {
             LoopMode::Section => section_range(&self.sections, self.sel),
@@ -523,7 +693,14 @@ impl App {
         let range = self.range();
         let mut sh = self.engine.shared.lock().unwrap();
         if let (true, Some(t)) = (sh.follow_host, sh.host_tempo) {
-            self.tempo = t;
+            // keep showing a tempo we just asked the host for until it arrives
+            match self.tempo_hold {
+                Some((want, at)) if (want - t).abs() > 0.01 && at.elapsed() < Duration::from_millis(1500) => self.tempo = want,
+                _ => {
+                    self.tempo_hold = None;
+                    self.tempo = t;
+                }
+            }
         }
         if !Arc::ptr_eq(&sh.events, &self.play_events) {
             sh.events = self.play_events.clone();
@@ -625,6 +802,7 @@ impl App {
         self.drum_map_window(ctx);
         self.describe_window(ctx);
         self.find_window(ctx);
+        self.listen_poll();
         if !ctx.wants_keyboard_input() {
             // take the key so a focused button doesn't also get "clicked" by it
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
@@ -671,8 +849,22 @@ impl App {
                     ui.add_space(10.0);
                     ui.label(egui::RichText::new("Tempo").color(DIM));
                     let host = { let sh = self.engine.shared.lock().unwrap(); sh.follow_host && sh.host_tempo.is_some() };
-                    if host {
-                        ui.label(egui::RichText::new(format!("{:.0} bpm", self.tempo)).color(TEXT)).on_hover_text("Following the host's tempo");
+                    if host && self.host_can_set_tempo {
+                        // changes REAPER's tempo; the drummer follows it back
+                        let mut t = self.tempo;
+                        let r = ui
+                            .add(egui::DragValue::new(&mut t).range(40.0..=240.0).speed(0.5).suffix(" bpm").fixed_decimals(0))
+                            .on_hover_text("Following the host's tempo. Changing it here changes the project tempo.");
+                        if r.dragged() && r.changed() {
+                            // show it while dragging; one tempo change (and undo step) when let go
+                            self.tempo_hold = Some((t, std::time::Instant::now()));
+                            self.tempo = t;
+                        } else if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                            self.set_tempo(t);
+                        }
+                    } else if host {
+                        ui.label(egui::RichText::new(format!("{:.0} bpm", self.tempo)).color(TEXT))
+                            .on_hover_text("Following the host's tempo: change it in your DAW, or untick Follow host transport");
                     } else {
                         ui.add(egui::DragValue::new(&mut self.tempo).range(40.0..=240.0).speed(0.5).suffix(" bpm").fixed_decimals(0));
                     }
@@ -713,7 +905,10 @@ impl App {
         // ---------- song timeline ----------
         egui::TopBottomPanel::top("timeline")
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8)))
-            .show_inside(ui, |ui| self.timeline(ui, pos, playing));
+            .show_inside(ui, |ui| {
+                self.timeline(ui, pos, playing);
+                self.heard_row(ui);
+            });
 
         // ---------- bottom: getting it into a DAW ----------
         egui::TopBottomPanel::bottom("daw")
@@ -783,6 +978,18 @@ impl App {
             if ui.add(b).on_hover_text("Say what you want in your own words (\"a laid-back 70s chorus with more ghost notes\") and the drummer's controls change to match").clicked() {
                 self.desc_open = !self.desc_open;
             }
+            if !engine::PLUGIN {
+                if self.listen_job.is_some() {
+                    ui.add(egui::Spinner::new().size(12.0));
+                    ui.label(egui::RichText::new("Listening…").small().color(DIM));
+                } else if ui
+                    .add(egui::Button::new(egui::RichText::new("Listen to a song…").small().color(TEXT)).fill(CARD))
+                    .on_hover_text("Pick a recording (a mix, a demo without drums, or a bass stem). The drummer hears its tempo, sections and energy, and lays the song out to match.")
+                    .clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "aif", "aiff", "ogg", "mp3"]).pick_file() {
+                        self.start_listen(p, None);
+                    }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo").small()).on_hover_text("Ctrl+Shift+Z").clicked() {
                     self.redo_edit();
@@ -824,9 +1031,42 @@ impl App {
             });
         });
         let total = song_ticks(&self.sections).max(1) as f32;
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click_and_drag());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 6.0, PANEL);
+        // section lines (x) and a boundary being dragged
+        let total_f = song_ticks(&self.sections).max(1) as f64;
+        let mut edges_x = Vec::new();
+        {
+            let mut t = 0u32;
+            for sec in &self.sections[..self.sections.len() - 1] {
+                t += sec.ticks();
+                edges_x.push(rect.left() + rect.width() * (t as f64 / total_f) as f32);
+            }
+        }
+        let near = resp.hover_pos().and_then(|mp| edges_x.iter().position(|&x| (x - mp.x).abs() < 5.0));
+        if self.heard.is_some() && (near.is_some() || self.drag_edge.is_some()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if resp.drag_started() && self.heard.is_some() {
+            self.drag_edge = resp.interact_pointer_pos().and_then(|mp| edges_x.iter().position(|&x| (x - mp.x).abs() < 5.0));
+        }
+        if let (Some(e), Some(mp)) = (self.drag_edge, resp.interact_pointer_pos()) {
+            // move the line between sections e and e+1, a whole bar at a time
+            let start: u32 = self.sections[..e].iter().map(|s| s.ticks()).sum();
+            let tick = ((mp.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64 * total_f;
+            let (a, b) = (&self.sections[e], &self.sections[e + 1]);
+            let pair = a.bars + b.bars;
+            let bar = a.meter.bar_ticks() as f64;
+            let want = ((tick - start as f64) / bar).round().clamp(1.0, (pair - 1) as f64) as u32;
+            if want != a.bars && a.meter == b.meter {
+                self.sections[e].bars = want;
+                self.sections[e + 1].bars = pair - want;
+            }
+        }
+        if resp.drag_stopped() {
+            self.drag_edge = None;
+        }
         let c = self.st().color;
         let col = Color32::from_rgb(c[0], c[1], c[2]);
         let mut x = rect.left();
@@ -849,7 +1089,7 @@ impl App {
                 // the MIDI note that cues this section from the DAW
                 p.text(Pos2::new(r.right() - 6.0, r.top() + 10.0), Align2::RIGHT_CENTER, cue_note_name(i), FontId::monospace(10.5), tc.gamma_multiply(0.7));
             }
-            if resp.clicked()
+            if resp.clicked() && self.drag_edge.is_none()
                 && let Some(mp) = resp.interact_pointer_pos()
                     && r.contains(mp) {
                         self.sel = i;
@@ -860,6 +1100,24 @@ impl App {
                     }
             x += w;
         }
+        // the heard recording's waveform across the song
+        if let Some(h) = &self.heard
+            && !h.peaks.is_empty() {
+                let secs_per_tick = 60.0 / (h.tempo as f64 * PPQ as f64);
+                // a low strip under the section names, faint enough to read through
+                let mid = rect.bottom() - 7.0;
+                let col = Color32::from_white_alpha(45);
+                let mut x = rect.left();
+                while x < rect.right() {
+                    let tick = (x - rect.left()) as f64 / rect.width() as f64 * total_f;
+                    let t = h.first_downbeat() as f64 + tick * secs_per_tick;
+                    let i = (t / h.duration.max(0.01) as f64 * h.peaks.len() as f64) as usize;
+                    if let Some(&(lo, hi)) = h.peaks.get(i) {
+                        p.line_segment([Pos2::new(x, mid - hi.abs() * 4.5 - 0.5), Pos2::new(x, mid + lo.abs() * 4.5 + 0.5)], Stroke::new(1.0_f32, col));
+                    }
+                    x += 2.0;
+                }
+            }
         let px = rect.left() + rect.width() * pos as f32 / total;
         p.line_segment([Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())], Stroke::new(2.0_f32, ACCENT));
     }
@@ -916,7 +1174,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("Plays best around {} bpm", s.tempo)).small().color(DIM));
                 if ui.small_button("Set tempo").on_hover_text(format!("Set the song to {} bpm", s.tempo)).clicked() {
-                    self.tempo = s.tempo;
+                    self.set_tempo(s.tempo);
                 }
             });
         });
@@ -1049,6 +1307,11 @@ impl App {
             let perf = &mut self.sections[sel].perf;
             ui.checkbox(&mut perf.crash_entry, "Crash on entry").on_hover_text("Hit a crash and kick on the first beat of this section");
             ui.checkbox(&mut perf.count_in, "Count-in").on_hover_text("The first bar is four stick clicks");
+            if !self.sections[sel].follow.is_empty() {
+                let perf = &mut self.sections[sel].perf;
+                ui.checkbox(&mut perf.follow_rhythm, "Follow rhythm").on_hover_text("The kick plays where the bass plays in the song you listened to (bars where the bass rests keep the drummer's own kick)");
+            }
+            let perf = &mut self.sections[sel].perf;
             ui.add_space(6.0);
             ui.label(egui::RichText::new("Ending").color(DIM));
             ui.selectable_value(&mut perf.ending, Ending::Fill, "Fill into next");
@@ -1437,13 +1700,15 @@ impl App {
                 self.genre = GENRES.iter().position(|g| *g == STYLES[i].genre).unwrap_or(0);
                 notes.push(format!("Drummer: {} ({})", STYLES[i].drummer, STYLES[i].tag));
             }
-        if let Some(t) = c.tempo {
-            let following = { let sh = self.engine.shared.lock().unwrap(); sh.follow_host && sh.host_tempo.is_some() };
-            if following {
-                notes.push("Tempo: left alone (following the DAW's tempo)".into());
-            } else if t.is_finite() && (t.clamp(40.0, 240.0).round() - self.tempo.round()).abs() >= 1.0 {
-                self.tempo = t.clamp(40.0, 240.0).round();
-                notes.push(format!("Tempo: {:.0} bpm", self.tempo));
+        if let Some(t) = c.tempo
+            && t.is_finite()
+            && (t.clamp(40.0, 240.0).round() - self.tempo.round()).abs() >= 1.0
+        {
+            let t = t.clamp(40.0, 240.0).round();
+            if self.set_tempo(t) {
+                notes.push(format!("Tempo: {t:.0} bpm"));
+            } else {
+                notes.push(format!("Tempo: set your DAW to {t:.0} bpm (the drummer follows the DAW's tempo)"));
             }
         }
         if let Some(e) = &c.era

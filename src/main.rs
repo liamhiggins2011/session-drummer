@@ -7,6 +7,7 @@ mod drummap;
 mod engine;
 mod player;
 mod groove;
+mod listen;
 mod midifile;
 mod samples;
 mod softrender;
@@ -145,7 +146,8 @@ fn main() -> eframe::Result<()> {
         // Fallback: if the desktop never draws the window, paint the same UI in memory.
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(8));
-            let mut app = App::new(Engine::new(false), None);
+            // the screenshot hooks (SESSION_DRUMMER_VIEW, _FIND, _LISTEN…) apply here too
+            let mut app = App::new(Engine::new(false), Some(path.clone()));
             let image = softrender::render(W as usize, H as usize, |ctx| app.draw(ctx));
             match save_png(&path, &image) {
                 Ok(_) => std::process::exit(0),
@@ -169,6 +171,36 @@ fn main() -> eframe::Result<()> {
         options.event_loop_builder = Some(Box::new(|b| {
             b.with_activate_ignoring_other_apps(false);
         }));
+    }
+    // `--play-along <song> <dir> [drummer] [follow|own] [bpm]`: the song with the drummer mixed in
+    if let Some(i) = args.iter().position(|a| a == "--play-along") {
+        let song = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+        let dir = std::path::PathBuf::from(args.get(i + 2).cloned().unwrap_or_else(|| ".".into()));
+        let drummer = args.get(i + 3).cloned();
+        let follow = args.get(i + 4).is_some_and(|a| a == "follow");
+        let tempo = args.get(i + 5).and_then(|t| t.parse::<f32>().ok());
+        match demo::play_along(&song, &dir, drummer.as_deref(), follow, tempo) {
+            Ok(notes) => print!("{notes}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    // `--analyse <file> [bpm]`: what "Listen to a song" hears, as JSON
+    if let Some(i) = args.iter().position(|a| a == "--analyse") {
+        let path = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+        let force = args.get(i + 2).and_then(|t| t.parse::<f32>().ok());
+        let t0 = std::time::Instant::now();
+        match listen::analyse(&path, force) {
+            Ok(h) => println!("{}", serde_json::to_string_pretty(&listen::summary(&h, t0.elapsed().as_secs_f32())).unwrap()),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
     }
     // `--describe "<request>"`: ask a brain about the default song and print
     // what it would change (SESSION_DRUMMER_BRAIN=builtin|local|claude)

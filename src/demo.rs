@@ -109,3 +109,70 @@ pub fn cymbals(path: &Path) -> Result<(), String> {
     }
     wav.finalize().map_err(|e| e.to_string())
 }
+
+/// `--play-along <song> <dir> [drummer] [follow|own] [bpm]`: listen to a recording,
+/// lay the song out from it, and write the song with the drummer mixed in
+/// (WAV), the drums alone (MIDI, from the song's first downbeat) and notes
+/// on what was heard and played.
+pub fn play_along(song: &Path, dir: &Path, drummer: Option<&str>, follow: bool, tempo: Option<f32>) -> Result<String, String> {
+    use std::fmt::Write as _;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let h = crate::listen::analyse(song, tempo)?;
+    let st = drummer.and_then(|d| STYLES.iter().find(|s| s.drummer.eq_ignore_ascii_case(d))).unwrap_or(&STYLES[0]);
+    let mut sections = crate::listen::to_sections(&h, st);
+    for s in sections.iter_mut() {
+        s.perf.follow_rhythm = follow;
+    }
+    let evs = crate::groove::render_song_at(st, &sections, h.tempo);
+    let end = song_ticks(&sections);
+    let (audio, sr) = crate::samples::decode_song(song, 15.0 * 60.0).ok_or("Couldn't read that file as audio")?;
+    let kit = Arc::new(crate::samples::load_builtin()?);
+    let mut k = crate::synth::Kit::new();
+    k.samples = Some(kit);
+    k.big = st.big_snare;
+    let era = 3;
+    let stem = song.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "song".into());
+    let base = format!("{stem} + {}{}", st.drummer, if follow { " (follow)" } else { "" });
+    let mut wav = hound::WavWriter::create(dir.join(format!("{base}.wav")), hound::WavSpec { channels: 2, sample_rate: sr as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int })
+        .map_err(|e| e.to_string())?;
+    let tpsec = h.tempo as f64 / 60.0 * PPQ as f64;
+    let start = h.first_downbeat() as f64;
+    let mut next = 0;
+    for i in 0..audio.len() / 2 {
+        let t = i as f64 / sr as f64;
+        let tick = (t - start) * tpsec;
+        while next < evs.len() && (evs[next].tick as f64) <= tick {
+            k.trigger(evs[next].piece, evs[next].vel, 0, era);
+            next += 1;
+        }
+        let (dl, dr) = k.next(sr, era);
+        let l = (audio[2 * i] * 0.75 + dl * 0.8).tanh();
+        let r = (audio[2 * i + 1] * 0.75 + dr * 0.8).tanh();
+        wav.write_sample((l * 32767.0) as i16).ok();
+        wav.write_sample((r * 32767.0) as i16).ok();
+    }
+    wav.finalize().map_err(|e| e.to_string())?;
+    let mid = crate::midifile::write(&evs, (0, end), h.tempo, st.drummer, &meter_changes(&sections, (0, end)), &crate::groove::gm_map());
+    std::fs::write(dir.join(format!("{base}.mid")), mid).map_err(|e| e.to_string())?;
+    let mut notes = String::new();
+    let _ = writeln!(notes, "{stem}: heard {:.1} bpm, {}/4, first downbeat {:.2} s, {} bars, tempo drift {:.1}%", h.tempo, h.beats_per_bar, h.first_downbeat(), h.bars(), h.drift * 100.0);
+    let _ = writeln!(notes, "Drummer: {} ({}), kick {}", st.drummer, st.tag, if follow { "following the bass" } else { "playing its own patterns" });
+    let mut bar = 1;
+    for s in &sections {
+        let p = &s.perf;
+        let _ = writeln!(
+            notes,
+            "  bar {bar:>3}  {:<10} {:>2} bars  loud {:.2}  complex {:.2}  fills {:.2}  phrase fills at {:?}  bass hits/bar {:.1}",
+            s.name,
+            s.bars,
+            p.loudness,
+            p.complexity,
+            p.fills,
+            s.phrase_ends.iter().map(|b| b + bar).collect::<Vec<_>>(),
+            s.follow.iter().map(|m| m.count_ones()).sum::<u32>() as f32 / s.follow.len().max(1) as f32
+        );
+        bar += s.bars;
+    }
+    std::fs::write(dir.join(format!("{base}.txt")), &notes).map_err(|e| e.to_string())?;
+    Ok(notes)
+}

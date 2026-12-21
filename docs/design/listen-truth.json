@@ -1,0 +1,10 @@
+{
+  "_how": "One entry per test song. tempo in bpm; sections in order as [name, bars]. Leave a value null if unknown. Run: python3 tools/eval-listen.py",
+  "songs": [
+    {"file": "~/Downloads/OLD SONG_V4.wav", "tempo": 74, "sections": null},
+    {"file": "~/Downloads/You Win Some You Lose More MASTER_v1.wav", "tempo": null, "sections": null},
+    {"file": "~/Donny/export/Donny.wav", "tempo": null, "sections": null},
+    {"file": "~/Downloads/Lemonade_Master C.wav", "tempo": null, "sections": null},
+    {"file": null, "tempo": null, "sections": null}
+  ]
+}

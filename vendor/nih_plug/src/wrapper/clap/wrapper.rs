@@ -1860,6 +1860,15 @@ impl<P: ClapPlugin> Wrapper<P> {
             &wrapper.host_callback,
             CLAP_EXT_THREAD_CHECK,
         );
+        // REAPER hands CLAP plug-ins its extension API under this name
+        if let Some(info) = query_host_extension::<super::reaper::ReaperPluginInfo>(
+            &wrapper.host_callback,
+            c"cockos.reaper_extension",
+        ) {
+            if let Some(get) = info.get_func {
+                super::reaper::GET_FUNC.store(get as *mut c_void, Ordering::Release);
+            }
+        }
 
         true
     }
