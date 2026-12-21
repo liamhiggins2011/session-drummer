@@ -23,6 +23,13 @@
   `--play-along <song> <folder> [drummer] [follow|own] [bpm]` writes the song
   with the drummer mixed in, plus the drums as MIDI.
 
+### Fixed
+- In REAPER, the tempo couldn't be changed from the plug-in: a drummer's
+  "Set tempo", the tempo box and Describe-the-sound were overridden by the
+  DAW's tempo. Now they change REAPER's project tempo (CLAP, through
+  REAPER's extension API) and the drummer follows it. In other DAWs the
+  plug-in says to set the tempo there instead of silently ignoring it.
+
 ## 0.8.0 — 2026-12-20
 
 ### New

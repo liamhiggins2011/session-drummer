@@ -15,6 +15,38 @@ pub use clap_sys::host::clap_host;
 pub use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 pub use clap_sys::version::CLAP_VERSION;
 
+/// REAPER's extension API, when the plug-in runs in REAPER (patched in, see PATCHED.md).
+pub mod reaper {
+    use std::ffi::{c_void, CStr};
+    use std::os::raw::c_char;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    /// `reaper_plugin_info_t::GetFunc`, set when a host answers "cockos.reaper_extension".
+    pub(crate) static GET_FUNC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    /// The start of REAPER's `reaper_plugin_info_t` (reaper_plugin.h).
+    #[repr(C)]
+    pub(crate) struct ReaperPluginInfo {
+        pub caller_version: i32,
+        pub hwnd_main: *mut c_void,
+        pub register: Option<unsafe extern "C" fn(*const c_char, *mut c_void) -> i32>,
+        pub get_func: Option<unsafe extern "C" fn(*const c_char) -> *mut c_void>,
+    }
+
+    /// A REAPER API function by name (as in reaper_plugin_functions.h), or `None`
+    /// outside REAPER. Call REAPER functions on the host's main thread only.
+    pub fn func(name: &CStr) -> Option<*mut c_void> {
+        let get = GET_FUNC.load(Ordering::Acquire);
+        if get.is_null() {
+            return None;
+        }
+        // SAFETY: GET_FUNC only ever holds REAPER's GetFunc
+        let get: unsafe extern "C" fn(*const c_char) -> *mut c_void = unsafe { std::mem::transmute(get) };
+        let f = unsafe { get(name.as_ptr()) };
+        (!f.is_null()).then_some(f)
+    }
+}
+
 /// Export one or more CLAP plugins from this library using the provided plugin types.
 #[macro_export]
 macro_rules! nih_export_clap {

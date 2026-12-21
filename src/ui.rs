@@ -39,6 +39,12 @@ pub struct App {
     ports: Vec<String>,
     port: PortChoice,
     status: String,
+    /// Plug-in only: the host lets us set its tempo (REAPER).
+    pub host_can_set_tempo: bool,
+    /// Plug-in only: a tempo for the host to take on, picked up by the plug-in.
+    pub host_tempo_request: Option<f32>,
+    /// A tempo just asked of the host, shown until the host reports it.
+    tempo_hold: Option<(f32, std::time::Instant)>,
     pub shot: Option<String>,
     sample_status: std::sync::Arc<std::sync::Mutex<String>>,
     hat_file: Option<std::path::PathBuf>,
@@ -290,6 +296,9 @@ impl App {
             ports: if shot.is_none() && !engine::PLUGIN { engine::list_ports() } else { Vec::new() },
             port,
             status: String::new(),
+            host_can_set_tempo: false,
+            host_tempo_request: None,
+            tempo_hold: None,
             shot,
             sample_status: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             hat_file: None,
@@ -621,6 +630,24 @@ impl App {
         &STYLES[self.style]
     }
 
+    /// Change the song's tempo. Following a DAW, the DAW's tempo is changed
+    /// instead when it allows it (REAPER); otherwise says to change it there.
+    /// False when the tempo couldn't be changed.
+    fn set_tempo(&mut self, t: f32) -> bool {
+        let t = t.clamp(40.0, 240.0);
+        let following = { let sh = self.engine.shared.lock().unwrap(); sh.follow_host && sh.host_tempo.is_some() };
+        if following {
+            if !self.host_can_set_tempo {
+                self.status = format!("Set your DAW's tempo to {t:.0} bpm: the drummer follows it (or untick Follow host transport)");
+                return false;
+            }
+            self.host_tempo_request = Some(t);
+            self.tempo_hold = Some((t, std::time::Instant::now()));
+        }
+        self.tempo = t;
+        true
+    }
+
     fn range(&self) -> (u32, u32) {
         match self.loop_mode {
             LoopMode::Section => section_range(&self.sections, self.sel),
@@ -666,7 +693,14 @@ impl App {
         let range = self.range();
         let mut sh = self.engine.shared.lock().unwrap();
         if let (true, Some(t)) = (sh.follow_host, sh.host_tempo) {
-            self.tempo = t;
+            // keep showing a tempo we just asked the host for until it arrives
+            match self.tempo_hold {
+                Some((want, at)) if (want - t).abs() > 0.01 && at.elapsed() < Duration::from_millis(1500) => self.tempo = want,
+                _ => {
+                    self.tempo_hold = None;
+                    self.tempo = t;
+                }
+            }
         }
         if !Arc::ptr_eq(&sh.events, &self.play_events) {
             sh.events = self.play_events.clone();
@@ -815,8 +849,22 @@ impl App {
                     ui.add_space(10.0);
                     ui.label(egui::RichText::new("Tempo").color(DIM));
                     let host = { let sh = self.engine.shared.lock().unwrap(); sh.follow_host && sh.host_tempo.is_some() };
-                    if host {
-                        ui.label(egui::RichText::new(format!("{:.0} bpm", self.tempo)).color(TEXT)).on_hover_text("Following the host's tempo");
+                    if host && self.host_can_set_tempo {
+                        // changes REAPER's tempo; the drummer follows it back
+                        let mut t = self.tempo;
+                        let r = ui
+                            .add(egui::DragValue::new(&mut t).range(40.0..=240.0).speed(0.5).suffix(" bpm").fixed_decimals(0))
+                            .on_hover_text("Following the host's tempo. Changing it here changes the project tempo.");
+                        if r.dragged() && r.changed() {
+                            // show it while dragging; one tempo change (and undo step) when let go
+                            self.tempo_hold = Some((t, std::time::Instant::now()));
+                            self.tempo = t;
+                        } else if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                            self.set_tempo(t);
+                        }
+                    } else if host {
+                        ui.label(egui::RichText::new(format!("{:.0} bpm", self.tempo)).color(TEXT))
+                            .on_hover_text("Following the host's tempo: change it in your DAW, or untick Follow host transport");
                     } else {
                         ui.add(egui::DragValue::new(&mut self.tempo).range(40.0..=240.0).speed(0.5).suffix(" bpm").fixed_decimals(0));
                     }
@@ -1126,7 +1174,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("Plays best around {} bpm", s.tempo)).small().color(DIM));
                 if ui.small_button("Set tempo").on_hover_text(format!("Set the song to {} bpm", s.tempo)).clicked() {
-                    self.tempo = s.tempo;
+                    self.set_tempo(s.tempo);
                 }
             });
         });
@@ -1652,13 +1700,15 @@ impl App {
                 self.genre = GENRES.iter().position(|g| *g == STYLES[i].genre).unwrap_or(0);
                 notes.push(format!("Drummer: {} ({})", STYLES[i].drummer, STYLES[i].tag));
             }
-        if let Some(t) = c.tempo {
-            let following = { let sh = self.engine.shared.lock().unwrap(); sh.follow_host && sh.host_tempo.is_some() };
-            if following {
-                notes.push("Tempo: left alone (following the DAW's tempo)".into());
-            } else if t.is_finite() && (t.clamp(40.0, 240.0).round() - self.tempo.round()).abs() >= 1.0 {
-                self.tempo = t.clamp(40.0, 240.0).round();
-                notes.push(format!("Tempo: {:.0} bpm", self.tempo));
+        if let Some(t) = c.tempo
+            && t.is_finite()
+            && (t.clamp(40.0, 240.0).round() - self.tempo.round()).abs() >= 1.0
+        {
+            let t = t.clamp(40.0, 240.0).round();
+            if self.set_tempo(t) {
+                notes.push(format!("Tempo: {t:.0} bpm"));
+            } else {
+                notes.push(format!("Tempo: set your DAW to {t:.0} bpm (the drummer follows the DAW's tempo)"));
             }
         }
         if let Some(e) = &c.era

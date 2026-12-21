@@ -332,13 +332,19 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
     };
 
     type SysExMessage = ();
-    type BackgroundTask = ();
+    type BackgroundTask = HostTask;
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
     }
 
-    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+    fn task_executor(&mut self) -> TaskExecutor<Self> {
+        Box::new(|task| match task {
+            HostTask::SetTempo(bpm) => set_reaper_tempo(bpm),
+        })
+    }
+
+    fn editor(&mut self, async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         let app = self.app.clone();
         let params = self.params.clone();
         create_egui_editor(
@@ -349,6 +355,7 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
                 let mut guard = app.lock().unwrap();
                 match guard.as_mut() {
                     Some(app) => {
+                        app.host_can_set_tempo = reaper_can_set_tempo();
                         // drag the bottom-right corner to resize the window
                         ResizableWindow::new("session-drummer")
                             .min_size(egui::Vec2::new(ui::MIN_SIZE.0, ui::MIN_SIZE.1))
@@ -360,6 +367,10 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
                             params.editor_state.set_requested_size(((w * app.zoom).round() as u32, (h * app.zoom).round() as u32));
                         }
                         *shown_zoom = Some(app.zoom);
+                        // REAPER's API only runs on its main thread
+                        if let Some(t) = app.host_tempo_request.take() {
+                            async_executor.execute_gui(HostTask::SetTempo(t));
+                        }
                         if let Ok(json) = serde_json::to_string(&app.save()) {
                             let mut song = params.song.lock().unwrap();
                             if *song != json {
@@ -378,6 +389,17 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, _ctx: &mut impl InitContext<Self>) -> bool {
         self.sr = config.sample_rate;
         self.gate = (0.09 * config.sample_rate) as u32;
+        // SESSION_DRUMMER_REAPER_TEST=<file>: set REAPER's tempo to 123 and
+        // write what REAPER reports back (a check that the REAPER API works)
+        if let Some(out) = std::env::var_os("SESSION_DRUMMER_REAPER_TEST") {
+            set_reaper_tempo(123.0);
+            let got = nih_plug::wrapper::clap::reaper::func(c"Master_GetTempo").map(|f| {
+                // SAFETY: double Master_GetTempo()
+                let f: unsafe extern "C" fn() -> f64 = unsafe { std::mem::transmute(f) };
+                unsafe { f() }
+            });
+            let _ = std::fs::write(out, format!("{got:?}\n"));
+        }
         self.scratch = vec![0.0; config.max_buffer_size as usize * 2];
         let mut guard = self.app.lock().unwrap();
         if guard.is_none() {
@@ -528,3 +550,30 @@ impl<const KIND: u8> Vst3Plugin for SessionDrummer<KIND> {
 
 nih_export_clap!(SessionDrummer<INSTRUMENT>, SessionDrummer<AUDIO_FX>, SessionDrummer<MIDI_FX>);
 nih_export_vst3!(SessionDrummer<INSTRUMENT>, SessionDrummer<AUDIO_FX>, SessionDrummer<MIDI_FX>);
+
+/// Work the plug-in hands to the host's main thread.
+#[derive(Debug, Clone, Copy)]
+pub enum HostTask {
+    /// Set the host's project tempo (REAPER only).
+    SetTempo(f32),
+}
+
+/// REAPER's `SetCurrentBPM`, when running in REAPER as a CLAP plug-in.
+fn reaper_set_bpm() -> Option<unsafe extern "C" fn(*mut std::ffi::c_void, f64, bool)> {
+    let f = nih_plug::wrapper::clap::reaper::func(c"SetCurrentBPM")?;
+    // SAFETY: reaper_plugin_functions.h: void SetCurrentBPM(ReaProject* __proj, double bpm, bool wantUndo)
+    Some(unsafe { std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(*mut std::ffi::c_void, f64, bool)>(f) })
+}
+
+fn reaper_can_set_tempo() -> bool {
+    reaper_set_bpm().is_some()
+}
+
+/// Change REAPER's tempo for the current project (as an undoable step).
+/// Runs on the host's main thread.
+fn set_reaper_tempo(bpm: f32) {
+    if let Some(set) = reaper_set_bpm() {
+        // SAFETY: called on REAPER's main thread; a null project is the current one
+        unsafe { set(std::ptr::null_mut(), bpm.clamp(40.0, 240.0) as f64, true) };
+    }
+}
