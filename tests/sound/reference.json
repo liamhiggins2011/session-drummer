@@ -1,0 +1,32 @@
+{
+  "grunge chorus": {
+    "kick": -27.78,
+    "snare": -33.98,
+    "toms": -47.46,
+    "hats": -31.78,
+    "cymbals": -38.48,
+    "low": -26.34,
+    "low-mid": -31.65,
+    "high-mid": -35.67,
+    "high": -33.91
+  },
+  "quiet verse": {
+    "kick": -31.57,
+    "snare": -36.7,
+    "hats": -42.0,
+    "low": -26.94,
+    "low-mid": -31.87,
+    "high-mid": -47.53,
+    "high": -44.4
+  },
+  "electronic": {
+    "kick": -26.45,
+    "snare": -28.87,
+    "hats": -37.93,
+    "cymbals": -42.9,
+    "low": -25.03,
+    "low-mid": -32.51,
+    "high-mid": -34.28,
+    "high": -35.49
+  }
+}

@@ -16,6 +16,7 @@ pub struct Sample {
 
 pub struct Layer {
     pub level: f32, // 0..1, how hard the drum was hit
+    pub trim: f32,  // turns down a soft layer that was recorded as loud as the hard ones
     pub takes: Vec<Arc<Sample>>,
 }
 
@@ -324,6 +325,34 @@ fn load_from(files: Vec<Src>, name: String, folder: PathBuf) -> Result<SampleKit
     assemble_with(groups, name, folder, false)
 }
 
+/// How loud a recording is: RMS over the 200 ms from where the hit starts.
+fn hit_level(s: &Sample) -> f32 {
+    let peak = s.data.iter().fold(0, |m, x| x.unsigned_abs().max(m));
+    let Some(start) = s.data.iter().position(|x| x.unsigned_abs() > peak / 10) else { return 0.0 };
+    let hit = &s.data[start..s.data.len().min(start + (s.sr * 0.2) as usize * 2)];
+    (hit.iter().map(|x| (*x as f32 / 32768.0).powi(2)).sum::<f32>() / hit.len() as f32).sqrt()
+}
+
+/// How much louder a harder hit gets: gain = (how hard) ^ this.
+const TOUCH: f32 = 0.7;
+
+/// `layer_voice` expects a softly hit recording to be quieter than a hard one.
+/// Many kits (the built-in one too) store every recording at full level, so
+/// turn those soft layers down. Kits recorded with their real dynamics are
+/// already at least this quiet and stay as they are.
+fn balance(layers: &mut [Layer]) {
+    let loud = |l: &Layer| l.takes.iter().map(|t| hit_level(t)).sum::<f32>() / l.takes.len().max(1) as f32;
+    let Some((top, top_level)) = layers.last().map(|l| (loud(l), l.level.max(0.05))) else { return };
+    for l in layers.iter_mut() {
+        let want = top * (l.level.max(0.05) / top_level).powf(TOUCH);
+        l.trim = (want / loud(l).max(1e-6)).min(1.0);
+    }
+    // keep a normal loud hit where it was, so the drums stay in balance with each other
+    let normal = layers.iter().min_by(|a, b| (a.level - 0.78).abs().total_cmp(&(b.level - 0.78).abs())).map_or(1.0, |l| l.trim);
+    let up = (1.0 / normal).min(1.5);
+    layers.iter_mut().for_each(|l| l.trim *= up);
+}
+
 type Groups = HashMap<String, (Piece, Vec<(f32, Src)>)>;
 
 /// Build a kit from named instruments (each a drum and its recordings at
@@ -404,7 +433,7 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
                 }
                 let (pi, slot, lv, p, max) = &jobs[i];
                 if let Some(s) = p.decode(*max) {
-                    out.push((*pi, *slot, *lv, s));
+                    out.push((i, (*pi, *slot, *lv, s)));
                 }
             }
             out
@@ -413,7 +442,10 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
     let mut pieces: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
     let mut alt: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
     let mut count = 0;
-    let decoded: Vec<(usize, usize, f32, Raw)> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
+    let mut decoded: Vec<(usize, (usize, usize, f32, Raw))> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
+    // the threads finish in any order; a song must play the same recordings every time it's opened
+    decoded.sort_by_key(|d| d.0);
+    let decoded: Vec<(usize, usize, f32, Raw)> = decoded.into_iter().map(|d| d.1).collect();
     // level each instrument the way the built-in kit is levelled: its loudest
     // hit near full scale, its softer layers kept in proportion
     let mut peaks: HashMap<(usize, usize), f32> = HashMap::new();
@@ -428,24 +460,26 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
         for (pi, slot, lv, s) in decoded {
             let gain = peaks.get(&(pi, slot)).map(|p| if *p > 1e-6 { (0.89 / p).min(16.0) } else { 1.0 }).unwrap_or(1.0);
             let s = finish(s, gain);
+            // a silent recording would drop hits
+            if hit_level(&s) < 1e-4 {
+                continue;
+            }
             count += 1;
             let layers = if slot == 0 { &mut pieces[pi] } else { &mut alt[pi] };
             let s = Arc::new(s);
             match layers.iter_mut().find(|l| (l.level - lv).abs() < 1e-3) {
                 Some(l) => l.takes.push(s),
-                None => layers.push(Layer { level: lv, takes: vec![s] }),
+                None => layers.push(Layer { level: lv, trim: 1.0, takes: vec![s] }),
             }
         }
     }
-    for l in alt.iter_mut() {
+    for l in pieces.iter_mut().chain(alt.iter_mut()) {
         l.sort_by(|a, b| a.level.partial_cmp(&b.level).unwrap());
+        balance(l);
     }
     // no half-open recordings: borrow the open hat (it gets cut short by the next hat)
     if pieces[Piece::HatHalf.idx()].is_empty() && !pieces[Piece::HatOpen.idx()].is_empty() {
         pieces[Piece::HatHalf.idx()] = share(&pieces[Piece::HatOpen.idx()]);
-    }
-    for l in pieces.iter_mut() {
-        l.sort_by(|a, b| a.level.partial_cmp(&b.level).unwrap());
     }
     let mut pitch = [1.0f32; NPIECE];
     // Kits with only two toms: make a middle tom from the high one, tuned down.
@@ -494,7 +528,7 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
 }
 
 fn share(layers: &[Layer]) -> Vec<Layer> {
-    layers.iter().map(|l| Layer { level: l.level, takes: l.takes.clone() }).collect()
+    layers.iter().map(|l| Layer { level: l.level, trim: l.trim, takes: l.takes.clone() }).collect()
 }
 
 fn config_file() -> Option<PathBuf> {
@@ -554,9 +588,12 @@ pub fn builtin_closed_hat() -> Arc<Vec<Layer>> {
         ];
         let layer = |level: f32, files: &[&'static [u8]]| Layer {
             level,
+            trim: 1.0,
             takes: files.iter().filter_map(|b| Src::Mem("hat", b).decode(2.0)).map(|r| Arc::new(finish(r, 1.0))).collect(),
         };
-        Arc::new(vec![layer(0.35, &soft), layer(0.78, &hard)])
+        let mut layers = vec![layer(0.35, &soft), layer(0.78, &hard)];
+        balance(&mut layers);
+        Arc::new(layers)
     })
     .clone()
 }
@@ -567,7 +604,7 @@ pub fn load_one_shot(path: &Path) -> Result<Arc<Vec<Layer>>, String> {
     if s.frames < 16 {
         return Err("the file is empty".into());
     }
-    Ok(Arc::new(vec![Layer { level: 0.75, takes: vec![Arc::new(s)] }]))
+    Ok(Arc::new(vec![Layer { level: 0.75, trim: 1.0, takes: vec![Arc::new(s)] }]))
 }
 
 /// One playing recorded hit.
@@ -727,7 +764,7 @@ pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut
         k = (k + 1) % n;
     }
     last[piece.idx()] = k;
-    let gain = ((v / layer.level.max(0.05)).powf(0.7)).clamp(0.35, 1.6) * v.powf(0.35);
+    let gain = layer.trim * ((v / layer.level.max(0.05)).powf(TOUCH)).clamp(0.35, 1.6) * v.powf(0.35);
     let pan = match piece {
         Piece::TomHigh => -0.12,
         Piece::TomFloor => 0.15,
@@ -764,6 +801,41 @@ pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut
 
 #[cfg(test)]
 mod tests {
+    /// How loud a hit comes out: the recording's level times the gain it's played at.
+    fn hit_db(layers: &[super::Layer], piece: super::Piece, vel: u8) -> f32 {
+        let mut last = [usize::MAX; super::NPIECE];
+        let n = 24;
+        let sum: f32 = (0..n)
+            .map(|i| {
+                let v = super::layer_voice(layers, piece, vel, i as f32 / n as f32 * 2.0 - 1.0, &mut last, 1.0, 1.0).unwrap();
+                20.0 * (super::hit_level(&v.s) * v.gain).max(1e-6).log10()
+            })
+            .sum();
+        sum / n as f32
+    }
+
+    #[test]
+    fn harder_hits_are_louder() {
+        let kit = super::builtin().unwrap();
+        for piece in [Piece::Kick, Piece::Snare, Piece::TomHigh, Piece::TomFloor, Piece::Crash, Piece::HatClosed] {
+            let sets = [&kit.pieces[piece.idx()], &kit.alt[piece.idx()]];
+            for layers in sets.into_iter().filter(|l| !l.is_empty()) {
+                let (soft, mid, hard) = (hit_db(layers, piece, 35), hit_db(layers, piece, 75), hit_db(layers, piece, 118));
+                assert!(mid - soft > 3.0 && hard - mid > 2.0 && hard - soft < 20.0, "{piece:?}: {soft:.1} {mid:.1} {hard:.1} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn no_recording_is_silent() {
+        let kit = super::builtin().unwrap();
+        for (i, layers) in kit.pieces.iter().chain(&kit.alt).enumerate() {
+            for l in layers {
+                assert!(l.takes.iter().all(|t| super::hit_level(t) > 1e-3), "drum {i}, level {}", l.level);
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -21,6 +21,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 ureq = "3"
 realfft = "3.5"
 
+[dev-dependencies]
+egui_kittest = { version = "0.31.1", features = ["snapshot"] }
+image = { version = "0.25", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"
 
@@ -28,6 +32,10 @@ winit = "0.30"
 [patch."https://github.com/robbert-vdh/nih-plug.git"]
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
 nih_plug = { path = "vendor/nih_plug" }
+
+# baseview opens on Macs without hardware OpenGL (see vendor/baseview/PATCHED.md)
+[patch."https://github.com/RustAudio/baseview.git"]
+baseview = { path = "vendor/baseview" }
 
 [profile.dev]
 opt-level = 1

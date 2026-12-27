@@ -14,6 +14,8 @@ mod samples;
 mod softrender;
 mod synth;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 
 pub use eframe::egui;
 use engine::Engine;
