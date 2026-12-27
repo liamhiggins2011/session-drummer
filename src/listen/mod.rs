@@ -3,6 +3,8 @@
 //! thread; see `docs/design/phase-1.md`.
 
 pub mod beat;
+#[allow(dead_code)] // used by the plug-in (phase 2), not the standalone app
+pub mod live;
 pub mod onset;
 pub mod structure;
 
@@ -42,6 +44,10 @@ pub struct Heard {
     pub sections: Vec<HeardSection>,
     /// Waveform overview: (min, max) per point across the whole file.
     pub peaks: Vec<(f32, f32)>,
+    /// Learned in the plug-in from the Listen input (bar lines from the host),
+    /// not from a file.
+    #[serde(default)]
+    pub live: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -107,13 +113,31 @@ pub fn analyse_mono(x: &[f32], tempo: Option<f32>) -> Result<Heard, String> {
     if left * 2 >= m || edges.len() < 2 {
         edges.push(edges.last().unwrap() + m as f32 * period);
     }
+    if edges.len() < 3 {
+        return Err("That recording is too short to hear any bars".into());
+    }
+    let mut h = analyse_bars(x, &fr, &edges, m)?;
+    h.tempo = b.tempo;
+    h.drift = b.drift;
+    h.alt_tempo = b.alt_tempo;
+    Ok(h)
+}
+
+/// Form, energy, bass-follow masks and phrase ends of `x`, given its bar
+/// lines (`edges`, in analysis frames) and beats per bar `m`. Shared by the
+/// file analysis (bar lines from the beat tracker) and the plug-in (bar
+/// lines from the host). Tempo fields are left for the caller.
+pub fn analyse_bars(x: &[f32], fr: &onset::Frames, edges: &[f32], m: usize) -> Result<Heard, String> {
     let nbars = edges.len() - 1;
     if nbars < 2 {
         return Err("That recording is too short to hear any bars".into());
     }
+    let env = onset::envelope(&fr.flux);
+    let low = onset::envelope(&fr.flux_low);
+    let edges = edges.to_vec();
 
     // form
-    let feats = structure::bar_features(&fr, &edges);
+    let feats = structure::bar_features(fr, &edges);
     let sim = structure::similarity(&feats);
     let nov = song_novelty(&sim);
     let cuts = structure::boundaries(&nov, nbars, LAMBDA);
@@ -193,9 +217,9 @@ pub fn analyse_mono(x: &[f32], tempo: Option<f32>) -> Result<Heard, String> {
     Ok(Heard {
         source: PathBuf::new(),
         duration: x.len() as f32 / onset::SR,
-        tempo: b.tempo,
-        drift: b.drift,
-        alt_tempo: b.alt_tempo,
+        tempo: 0.0,
+        drift: 0.0,
+        alt_tempo: None,
         beats_per_bar: m as u8,
         bar_times: edges.iter().map(|&e| to_s(e)).collect(),
         follow,
@@ -207,6 +231,7 @@ pub fn analyse_mono(x: &[f32], tempo: Option<f32>) -> Result<Heard, String> {
             .map(|(i, (s, n))| HeardSection { name: n.to_string(), bars: s.bars as u32, energy: energy[i], density: density[i] })
             .collect(),
         peaks,
+        live: false,
     })
 }
 
@@ -301,7 +326,7 @@ mod tests {
 
     /// A synthetic band: a bass note on chosen steps, a chord pad whose
     /// pitch and level change per part, hats on 8ths.
-    fn band(bpm: f32, parts: &[(usize, u32, f32)], bass_steps: &[usize]) -> Vec<f32> {
+    pub(super) fn band(bpm: f32, parts: &[(usize, u32, f32)], bass_steps: &[usize]) -> Vec<f32> {
         let bar = 4.0 * 60.0 / bpm;
         let total: u32 = parts.iter().map(|p| p.1).sum();
         let len = 0.5 + total as f32 * bar + 1.0;
@@ -384,6 +409,7 @@ mod tests {
                 HeardSection { name: "Chorus".into(), bars: 2, energy: 1.0, density: 0.5 },
             ],
             peaks: Vec::new(),
+            live: false,
         };
         let mut secs = to_sections(&h, style);
         assert_eq!(secs[0].follow, vec![1, 2, 3, 4]);

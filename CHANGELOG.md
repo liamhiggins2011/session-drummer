@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.10.0 — unreleased
+
+### New
+- **Listen live** (plug-ins). Turn on Listen, play your song through once in
+  the DAW and stop: the drummer learns its sections, how loud and busy each
+  is, and where the bass hits, then plays to it. The tempo and bar lines come
+  from the DAW, so there's nothing to guess.
+  - **Session Drummer** has a "Listen" sidechain input: send it the band, or
+    just the bass. **Session Drummer FX** listens to the track it's on. The
+    MIDI version has no audio, so it can't listen.
+  - What it learned is saved in the project. Projects from 0.9 and before
+    open with listening off.
+
+### Fixed
+- **Mac: saving MIDI could crash the DAW** (#7). The save window opened while
+  the plug-in was still drawing, so moving the mouse over the plug-in crashed
+  it. All file windows (save MIDI, sample folder, hi-hat sample, drum maps,
+  song) now open separately, and the drummer keeps playing and drawing behind
+  them. If no file window can be opened, the MIDI is saved to
+  Music/Session Drummer.
+
 ## 0.9.0 — 2026-12-20
 
 ### New

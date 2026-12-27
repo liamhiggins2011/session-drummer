@@ -46,6 +46,31 @@ pub struct Shared {
     pub song: Option<Arc<SongAudio>>,
     pub song_on: bool,
     pub song_vol: f32,
+    /// Plug-in only: listening to the song on the Listen input (phase 2).
+    pub listen: ListenStatus,
+}
+
+/// What the plug-in's Listen input is doing, for the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ListenStatus {
+    /// This plug-in has audio to listen to (not the MIDI-only one).
+    pub can: bool,
+    /// It listens to its own track (the FX), not a separate Listen input.
+    pub own_input: bool,
+    /// The user turned listening on.
+    pub on: bool,
+    /// Peak of the Listen input just now.
+    pub level: f32,
+    /// Host bar being heard (0 = the first).
+    pub bar: u32,
+    /// Bars heard since the last learn, and in all.
+    pub new_bars: u32,
+    pub covered: u32,
+    /// Analysis running in the background.
+    pub learning: bool,
+    /// Loaded as VST3: REAPER feeds the Listen input from channels 1–2
+    /// (CLAP: 3–4).
+    pub vst3: bool,
 }
 
 /// A recording to play along with: 16-bit stereo, lined up so the song's
@@ -131,6 +156,7 @@ impl Shared {
             song: None,
             song_on: true,
             song_vol: 0.7,
+            listen: ListenStatus::default(),
         }
     }
 }

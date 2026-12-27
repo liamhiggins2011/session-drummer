@@ -49,6 +49,18 @@ jobs:
             echo "::endgroup::"
             grep -q "AU VALIDATION SUCCEEDED" "auval-$type.txt" || { echo "auval FAILED for $type"; exit 1; }
           done < ours.txt
+      - name: Unit tests on macOS
+        run: cargo test --release -p session-drummer
+      - name: Load and run every VST3 (instrument, FX, MIDI) with pluginval
+        # No window tests: baseview only asks for accelerated OpenGL, which this
+        # runner can't provide ("Could not create OpenGL context").
+        shell: bash
+        run: |
+          curl -sSLo pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -oq pluginval.zip
+          pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --skip-gui-tests --validate-in-process \
+            --validate "target/bundled/Session Drummer.vst3" | tee pluginval-mac.txt
+          tail -1 pluginval-mac.txt | grep -q SUCCESS
       - name: Package
         run: |
           mkdir -p "pkg/Session Drummer for Mac"
