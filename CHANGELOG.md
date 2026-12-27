@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 — unreleased
+## 0.10.0 — 2026-12-27
 
 ### New
 - **Listen live** (plug-ins). Turn on Listen, play your song through once in
@@ -23,6 +23,16 @@
 - **A song now sounds the same every time it's opened.** The built-in kit's
   recordings loaded in a slightly different order on each start, so the same
   project could play different takes of a drum.
+- **Soft hits are now soft.** The built-in kit's soft recordings are stored as
+  loud as its hard ones, so ghost notes came out as loud as backbeats and the
+  Loudness control barely moved the kick and snare. Quiet sections and ghost
+  notes are now properly quieter, and loud sections stay about where they were.
+  Your own sample folders get the same treatment if their soft hits are
+  recorded too loud.
+- **Quiet sections no longer drop kicks.** One of the six soft kick recordings
+  was silent.
+- **Mac: opening the plug-in window could crash the DAW** on a Mac without
+  hardware OpenGL, such as a virtual machine. It now uses software drawing.
 
 ### Tests
 - The window is now tested by clicking it and comparing pictures, and the

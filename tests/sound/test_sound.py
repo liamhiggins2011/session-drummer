@@ -65,10 +65,9 @@ def test_hats_get_louder_with_the_section():
     assert soft_then_loud("hats") > 3
 
 
-@pytest.mark.xfail(strict=True, reason="known: soft hits are nearly as loud as hard ones in the built-in kit")
 @pytest.mark.parametrize("name", ["kick", "snare"])
 def test_kick_and_snare_get_louder_with_the_section(name):
-    assert soft_then_loud(name) > 3
+    assert 4 < soft_then_loud(name) < 12
 
 
 def test_stops_after_the_last_bar():

@@ -33,6 +33,10 @@ winit = "0.30"
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
 nih_plug = { path = "vendor/nih_plug" }
 
+# baseview opens on Macs without hardware OpenGL (see vendor/baseview/PATCHED.md)
+[patch."https://github.com/RustAudio/baseview.git"]
+baseview = { path = "vendor/baseview" }
+
 [profile.dev]
 opt-level = 1
 
