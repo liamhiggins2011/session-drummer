@@ -404,7 +404,7 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
                 }
                 let (pi, slot, lv, p, max) = &jobs[i];
                 if let Some(s) = p.decode(*max) {
-                    out.push((*pi, *slot, *lv, s));
+                    out.push((i, (*pi, *slot, *lv, s)));
                 }
             }
             out
@@ -413,7 +413,10 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
     let mut pieces: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
     let mut alt: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
     let mut count = 0;
-    let decoded: Vec<(usize, usize, f32, Raw)> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
+    let mut decoded: Vec<(usize, (usize, usize, f32, Raw))> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
+    // the threads finish in any order; a song must play the same recordings every time it's opened
+    decoded.sort_by_key(|d| d.0);
+    let decoded: Vec<(usize, usize, f32, Raw)> = decoded.into_iter().map(|d| d.1).collect();
     // level each instrument the way the built-in kit is levelled: its loudest
     // hit near full scale, its softer layers kept in proportion
     let mut peaks: HashMap<(usize, usize), f32> = HashMap::new();

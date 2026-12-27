@@ -21,6 +21,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 ureq = "3"
 realfft = "3.5"
 
+[dev-dependencies]
+egui_kittest = { version = "0.31.1", features = ["snapshot"] }
+image = { version = "0.25", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"
 

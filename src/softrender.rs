@@ -8,8 +8,8 @@ use std::collections::HashMap;
 pub fn render(width: usize, height: usize, mut ui: impl FnMut(&egui::Context)) -> ColorImage {
     let ctx = egui::Context::default();
     crate::style(&ctx);
-    let mut textures: HashMap<TextureId, ColorImage> = HashMap::new();
-    let mut last = None;
+    let mut painter = Painter::default();
+    let mut last = Vec::new();
     for frame in 0..4 {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32))),
@@ -17,9 +17,23 @@ pub fn render(width: usize, height: usize, mut ui: impl FnMut(&egui::Context)) -
             ..Default::default()
         };
         let out = ctx.run(raw, |c| ui(c));
-        for (id, delta) in out.textures_delta.set {
-            let img = match delta.image {
-                epaint::ImageData::Color(img) => img,
+        painter.textures(&out.textures_delta);
+        last = ctx.tessellate(out.shapes, out.pixels_per_point);
+    }
+    painter.paint(width, height, last)
+}
+
+/// The textures egui has handed over so far, and a painter that uses them.
+#[derive(Default)]
+pub struct Painter {
+    textures: HashMap<TextureId, ColorImage>,
+}
+
+impl Painter {
+    pub fn textures(&mut self, delta: &egui::TexturesDelta) {
+        for (id, delta) in &delta.set {
+            let img = match &delta.image {
+                epaint::ImageData::Color(img) => img.clone(),
                 epaint::ImageData::Font(f) => std::sync::Arc::new(ColorImage {
                     size: f.size,
                     pixels: f.srgba_pixels(None).collect(),
@@ -27,10 +41,10 @@ pub fn render(width: usize, height: usize, mut ui: impl FnMut(&egui::Context)) -
             };
             match delta.pos {
                 None => {
-                    textures.insert(id, (*img).clone());
+                    self.textures.insert(*id, (*img).clone());
                 }
                 Some([x0, y0]) => {
-                    if let Some(t) = textures.get_mut(&id) {
+                    if let Some(t) = self.textures.get_mut(id) {
                         let [w, h] = img.size;
                         for y in 0..h {
                             for x in 0..w {
@@ -41,20 +55,21 @@ pub fn render(width: usize, height: usize, mut ui: impl FnMut(&egui::Context)) -
                 }
             }
         }
-        last = Some(ctx.tessellate(out.shapes, out.pixels_per_point));
     }
 
-    let mut img = ColorImage::new([width, height], Color32::BLACK);
-    for prim in last.unwrap_or_default() {
-        let epaint::Primitive::Mesh(mesh) = prim.primitive else { continue };
-        let clip = prim.clip_rect;
-        let tex = textures.get(&mesh.texture_id);
-        for tri in mesh.indices.as_chunks::<3>().0 {
-            let v = [&mesh.vertices[tri[0] as usize], &mesh.vertices[tri[1] as usize], &mesh.vertices[tri[2] as usize]];
-            raster(&mut img, clip, v, tex);
+    pub fn paint(&self, width: usize, height: usize, prims: Vec<egui::ClippedPrimitive>) -> ColorImage {
+        let mut img = ColorImage::new([width, height], Color32::BLACK);
+        for prim in prims {
+            let epaint::Primitive::Mesh(mesh) = prim.primitive else { continue };
+            let clip = prim.clip_rect;
+            let tex = self.textures.get(&mesh.texture_id);
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                let v = [&mesh.vertices[tri[0] as usize], &mesh.vertices[tri[1] as usize], &mesh.vertices[tri[2] as usize]];
+                raster(&mut img, clip, v, tex);
+            }
         }
+        img
     }
-    img
 }
 
 fn sample(tex: Option<&ColorImage>, u: f32, v: f32) -> [f32; 4] {

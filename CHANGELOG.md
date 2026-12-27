@@ -20,6 +20,13 @@
   song) now open separately, and the drummer keeps playing and drawing behind
   them. If no file window can be opened, the MIDI is saved to
   Music/Session Drummer.
+- **A song now sounds the same every time it's opened.** The built-in kit's
+  recordings loaded in a slightly different order on each start, so the same
+  project could play different takes of a drum.
+
+### Tests
+- The window is now tested by clicking it and comparing pictures, and the
+  finished plug-in by playing songs through it (`tests/README.md`).
 
 ## 0.9.0 — 2026-12-20
 
