@@ -1,6 +1,6 @@
 # Phase 2: Listen live (plug-ins)
 
-Status: **draft, waiting for the user's OK.**
+Status: **built on branch `listen-phase-2` (2026-12-21), checked in REAPER; waiting for the user's listen-through.**
 
 Goal (from `docs/prompts/listen.md`): give the instrument and FX plug-ins a
 sidechain input. On the first pass through the song the drummer learns it,
@@ -89,3 +89,21 @@ The waveform on the timeline and dragging boundaries work as in the app.
 
 - **AU sidechain:** AU sidechain buses through clap-wrapper need checking. If auval rejects the aux input, Logic's AU ships without listening (the instrument only) and I report it.
 - **Time stretching:** a song whose tempo map is wrong, such as an unclicked recording dropped into REAPER at 120, gets wrong bar lines. Phase 1's "tempo drifts" warning carries over. The fix is the DAW's own tempo mapping, or the standalone app's Listen.
+
+## Found while building (2026-12-21)
+
+- **REAPER routes the Listen input differently per format.** CLAP: the
+  instrument shows 4 inputs, and the Listen port is track channels 3–4.
+  VST3: it shows 2 inputs (`2->14ch`), and the Listen port is channels 1–2.
+  The window's waiting message names the right pair (`ListenStatus::vst3`).
+- **Real-host check.** A Lua script in headless REAPER (Dummy Audio, under
+  Xvfb) plays a synthetic 40-bar, 112 bpm band into the drummer, stops, and
+  reads `SESSION_DRUMMER_LISTEN_TEST`. Both formats learn
+  4-8-8-8-8-4 (Intro/Verse/Chorus/Verse/Chorus/Outro) at 112 bpm.
+- **REAPER plays one block past the project's end** before it stops, so the
+  first version learned a 5-bar Outro. `learn()` now drops trailing bars that
+  are silent after their first beat (below -60 dB). Test:
+  `silence_after_the_song_is_not_an_outro`.
+- The audio thread hands off through `Mutex::try_lock`, not a hand-made
+  atomic handshake (an existing lock primitive is safer), and the
+  `audio_thread_path_never_allocates` test checks that it never allocates.

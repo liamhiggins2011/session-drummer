@@ -2,6 +2,7 @@
 
 use crate::engine::{self, Engine, MidiMsg, PortChoice};
 use crate::groove::*;
+use crate::dialog::{Answer, Ask, Dialog};
 use crate::{describe, drummap, listen, midifile, samples, synth};
 use crate::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
@@ -43,8 +44,12 @@ pub struct App {
     pub host_can_set_tempo: bool,
     /// Plug-in only: a tempo for the host to take on, picked up by the plug-in.
     pub host_tempo_request: Option<f32>,
+    /// Plug-in only: something for the Listen input, picked up by the plug-in.
+    pub listen_cmd: Option<ListenCmd>,
     /// A tempo just asked of the host, shown until the host reports it.
     tempo_hold: Option<(f32, std::time::Instant)>,
+    /// A file window that's open (its answer comes on a later frame).
+    dialog: Option<Dialog>,
     pub shot: Option<String>,
     sample_status: std::sync::Arc<std::sync::Mutex<String>>,
     hat_file: Option<std::path::PathBuf>,
@@ -230,6 +235,20 @@ pub struct Saved {
     /// What "Listen to a song" heard, if the song came from a recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<listen::Heard>,
+    /// Plug-in: listening to the Listen input (off for songs from 0.9 and before).
+    #[serde(default)]
+    pub listen_live: bool,
+}
+
+/// Plug-in only: what the window asks of the Listen input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ListenCmd {
+    /// Listening was turned on: get the capture buffer ready.
+    Ready,
+    /// Learn the song from what was heard so far.
+    Learn,
+    /// Forget what was heard.
+    Forget,
 }
 
 type ListenJob = Arc<std::sync::Mutex<Option<Result<(listen::Heard, Vec<f32>, f32), String>>>>;
@@ -298,7 +317,9 @@ impl App {
             status: String::new(),
             host_can_set_tempo: false,
             host_tempo_request: None,
+            listen_cmd: None,
             tempo_hold: None,
+            dialog: None,
             shot,
             sample_status: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             hat_file: None,
@@ -402,6 +423,7 @@ impl App {
             zoom: Some(self.zoom),
             drum_map: (sh.drum_map != gm_map()).then(|| sh.drum_map.to_vec()),
             heard: self.heard.clone(),
+            listen_live: sh.listen.on,
         }
     }
 
@@ -446,6 +468,7 @@ impl App {
         self.set_hat(s.hat_mode, file);
         self.heard = s.heard.clone();
         self.listen_layout = self.sections.iter().map(|s| s.bars).collect();
+        self.engine.shared.lock().unwrap().listen.on = s.listen_live;
         self.load_song_audio();
         self.sync();
     }
@@ -453,7 +476,7 @@ impl App {
     /// Put the heard recording back under the drums (after a restart).
     fn load_song_audio(&self) {
         let shared = self.engine.shared.clone();
-        let Some(h) = self.heard.clone() else {
+        let Some(h) = self.heard.clone().filter(|h| !h.live) else {
             shared.lock().unwrap().song = None;
             return;
         };
@@ -498,6 +521,121 @@ impl App {
         self.heard = Some(h);
     }
 
+    /// Show a message in the status line.
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = msg.into();
+    }
+
+    /// Plug-in: lay the song out from what the Listen input heard. Bar 1 is
+    /// the host's bar 1 and the tempo stays the host's. Learning again keeps
+    /// the settings of every section that is still there under the same name;
+    /// only its length and heard bars follow the song.
+    pub fn apply_live(&mut self, h: listen::Heard) {
+        let mut sections = listen::to_sections(&h, self.st());
+        if self.heard.as_ref().is_some_and(|o| o.live) {
+            for (i, s) in sections.iter_mut().enumerate() {
+                if let Some(old) = self.sections.get(i).filter(|o| o.name == s.name) {
+                    s.perf = old.perf.clone();
+                    s.seed = old.seed;
+                    s.edits = old.edits.clone();
+                    s.meter = old.meter;
+                }
+            }
+        }
+        self.sections = sections;
+        listen::reslice(&h, &mut self.sections);
+        self.listen_layout = self.sections.iter().map(|s| s.bars).collect();
+        self.sel = self.sel.min(self.sections.len() - 1);
+        self.loop_mode = LoopMode::Song;
+        self.status = format!("Learned the song: {} bars, {} sections. Drag a boundary on the song to fix it.", h.bars(), h.sections.len());
+        self.heard = Some(h);
+        self.sync();
+    }
+
+    /// Plug-in: the LISTEN row (the Listen input's state and controls).
+    fn listen_row(&mut self, ui: &mut egui::Ui) {
+        let (st, playing) = {
+            let sh = self.engine.shared.lock().unwrap();
+            (sh.listen, sh.playing)
+        };
+        let learned = self.heard.as_ref().filter(|h| h.live).map(|h| (h.bars(), h.sections.len()));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("LISTEN").small().strong().color(DIM));
+            if !st.can {
+                ui.label(egui::RichText::new("The MIDI version has no audio to listen to: use Session Drummer or Session Drummer FX for that").small().color(DIM));
+                return;
+            }
+            let mut on = st.on;
+            let tip = if st.own_input {
+                "Listen to this track as the DAW plays it, and lay the song's sections out to match"
+            } else {
+                "Listen to the band on the Listen input as the DAW plays, and lay the song's sections out to match"
+            };
+            if ui.checkbox(&mut on, egui::RichText::new("Listen to the song").small()).on_hover_text(tip).changed() {
+                self.engine.shared.lock().unwrap().listen.on = on;
+                if on {
+                    self.listen_cmd = Some(ListenCmd::Ready);
+                }
+            }
+            if on {
+                // input meter: -60..0 dB
+                let (r, _) = ui.allocate_exact_size(Vec2::new(46.0, 6.0), Sense::hover());
+                let db = 20.0 * st.level.max(1e-6).log10();
+                let f = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+                ui.painter().rect_filled(r, 2.0, CARD);
+                ui.painter().rect_filled(egui::Rect::from_min_size(r.min, Vec2::new(r.width() * f, r.height())), 2.0, ACCENT);
+            }
+            let msg = if !on {
+                learned.map(|(b, n)| format!("Learned {b} bars · {n} sections")).unwrap_or_default()
+            } else if st.learning {
+                "Learning…".to_string()
+            } else if st.covered == 0 || (playing && st.level < 1e-4 && st.new_bars == 0) {
+                if st.own_input {
+                    "Waiting for sound: play the DAW and the drummer listens to this track".to_string()
+                } else {
+                    format!(
+                        "Waiting for sound on the Listen input (in REAPER, send the band to channels {} of this track)",
+                        if st.vst3 { "1–2" } else { "3–4" }
+                    )
+                }
+            } else if playing {
+                format!("Hearing… bar {}, {} bars new. It learns when you stop.", st.bar + 1, st.new_bars)
+            } else if let Some((b, n)) = learned {
+                format!("Learned {b} bars · {n} sections")
+            } else {
+                format!("Heard {} bars. Play at least {} for it to learn.", st.covered, listen::live::MIN_NEW_BARS)
+            };
+            ui.label(egui::RichText::new(msg).small().color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if (learned.is_some() || st.covered > 0)
+                    && ui.small_button("Forget").on_hover_text("Forget what was heard; the sections stay as they are").clicked()
+                {
+                    self.listen_cmd = Some(ListenCmd::Forget);
+                    if learned.is_some() {
+                        self.forget_heard();
+                    }
+                }
+                if on {
+                    let label = if learned.is_some() { "Learn again" } else { "Learn now" };
+                    if ui.add_enabled(st.covered >= 2 && !st.learning, egui::Button::new(label).small()).on_hover_text("Work out the song's sections from what was heard so far").clicked() {
+                        self.listen_cmd = Some(ListenCmd::Learn);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Stop using what was heard; the sections stay as they are.
+    fn forget_heard(&mut self) {
+        self.heard = None;
+        for s in self.sections.iter_mut() {
+            s.follow.clear();
+            s.phrase_ends.clear();
+            s.perf.follow_rhythm = false;
+        }
+        self.engine.shared.lock().unwrap().song = None;
+    }
+
     /// Finished analysis, and keeping each section's heard bars in step
     /// with its length.
     fn listen_poll(&mut self) {
@@ -520,7 +658,10 @@ impl App {
 
     /// The row under the timeline once a song has been heard.
     fn heard_row(&mut self, ui: &mut egui::Ui) {
-        let Some(h) = self.heard.clone() else { return };
+        if engine::PLUGIN {
+            self.listen_row(ui);
+        }
+        let Some(h) = self.heard.clone().filter(|h| !h.live) else { return };
         ui.horizontal(|ui| {
             let name = h.source.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             ui.label(egui::RichText::new("HEARD").small().strong().color(DIM));
@@ -550,13 +691,7 @@ impl App {
             drop(sh);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Forget").on_hover_text("Stop using this recording; the sections stay as they are").clicked() {
-                    self.heard = None;
-                    for s in self.sections.iter_mut() {
-                        s.follow.clear();
-                        s.phrase_ends.clear();
-                        s.perf.follow_rhythm = false;
-                    }
-                    self.engine.shared.lock().unwrap().song = None;
+                    self.forget_heard();
                 }
             });
         });
@@ -762,7 +897,7 @@ impl App {
         }
     }
 
-    fn export(&mut self, whole: bool, quick: bool) {
+    fn export(&mut self, ctx: &egui::Context, whole: bool, quick: bool) {
         let range = if whole { (0, song_ticks(&self.sections)) } else { section_range(&self.sections, self.sel) };
         let what = if whole { "Song".to_string() } else { self.sections[self.sel].name.clone() };
         let name = format!("{} - {} - {} bpm.mid", self.st().drummer, what, self.tempo.round());
@@ -775,19 +910,66 @@ impl App {
         };
         let map = self.engine.shared.lock().unwrap().drum_map;
         let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range), &map);
-        let path = if quick {
-            let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
-            let dir = std::path::Path::new(&home).join("Music").join("Session Drummer");
-            let _ = std::fs::create_dir_all(&dir);
-            Some(dir.join(name))
+        if quick {
+            self.quick_save(&name, &bytes);
         } else {
-            rfd::FileDialog::new().set_file_name(&name).add_filter("MIDI file", &["mid"]).save_file()
+            self.ask_file(ctx, Ask::SaveMidi(name, bytes));
+        }
+    }
+
+    /// Save into Music/Session Drummer without asking where.
+    fn quick_save(&mut self, name: &str, bytes: &[u8]) {
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
+        let dir = std::path::Path::new(&home).join("Music").join("Session Drummer");
+        let _ = std::fs::create_dir_all(&dir);
+        self.save_midi(&dir.join(name), bytes);
+    }
+
+    fn save_midi(&mut self, p: &std::path::Path, bytes: &[u8]) {
+        self.status = match std::fs::write(p, bytes) {
+            Ok(_) => format!("Saved {} — drag it onto a drum track in your DAW", p.display()),
+            Err(e) => format!("Couldn't save: {e}"),
         };
-        if let Some(p) = path {
-            self.status = match std::fs::write(&p, bytes) {
-                Ok(_) => format!("Saved {} — drag it onto a drum track in your DAW", p.display()),
-                Err(e) => format!("Couldn't save: {e}"),
-            };
+    }
+
+    /// Open a file window (one at a time); `dialog_poll` acts on the answer.
+    fn ask_file(&mut self, ctx: &egui::Context, ask: Ask) {
+        if self.dialog.is_some() {
+            self.status = "A file window is already open".into();
+            return;
+        }
+        let ctx = ctx.clone();
+        self.dialog = Some(Dialog::open(ask, move || ctx.request_repaint()));
+    }
+
+    fn dialog_poll(&mut self) {
+        let Some(answer) = self.dialog.as_mut().and_then(|d| d.poll()) else { return };
+        self.dialog = None;
+        let (ask, mut files) = match answer {
+            Answer::Cancelled => return,
+            Answer::Failed(Ask::SaveMidi(name, bytes)) => return self.quick_save(&name, &bytes),
+            Answer::Failed(_) => {
+                self.status = "Couldn't open a file window here".into();
+                return;
+            }
+            Answer::Files(ask, files) => (ask, files),
+        };
+        match ask {
+            Ask::SaveMidi(_, bytes) => self.save_midi(&files[0], &bytes),
+            Ask::Song => self.start_listen(files.remove(0), None),
+            Ask::SampleFolder => {
+                self.load_samples(Some(files.remove(0)));
+                self.engine.shared.lock().unwrap().kit = 0;
+            }
+            Ask::Hat => {
+                self.set_hat(samples::HAT_CUSTOM, Some(files.remove(0)));
+                self.engine.shared.lock().unwrap().audition.push((Piece::HatClosed, 100));
+            }
+            Ask::DrumMaps => {
+                if let Some(m) = self.import_kit_maps(&files) {
+                    self.engine.shared.lock().unwrap().drum_map = m;
+                }
+            }
         }
     }
 
@@ -799,6 +981,7 @@ impl App {
     pub fn draw_in(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         self.apply_zoom(ctx);
+        self.dialog_poll();
         self.drum_map_window(ctx);
         self.describe_window(ctx);
         self.find_window(ctx);
@@ -986,9 +1169,9 @@ impl App {
                     .add(egui::Button::new(egui::RichText::new("Listen to a song…").small().color(TEXT)).fill(CARD))
                     .on_hover_text("Pick a recording (a mix, a demo without drums, or a bass stem). The drummer hears its tempo, sections and energy, and lays the song out to match.")
                     .clicked()
-                    && let Some(p) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "aif", "aiff", "ogg", "mp3"]).pick_file() {
-                        self.start_listen(p, None);
-                    }
+                {
+                    self.ask_file(ui.ctx(), Ask::Song);
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo").small()).on_hover_text("Ctrl+Shift+Z").clicked() {
@@ -1442,10 +1625,9 @@ impl App {
             });
             ui.horizontal(|ui| {
                 if ui.button("Choose sample folder…").on_hover_text("A DrumGizmo, Hydrogen or SFZ kit folder, or any folder of drum samples (WAV, FLAC, AIFF, OGG, MP3) named by drum").clicked()
-                    && let Some(f) = rfd::FileDialog::new().pick_folder() {
-                        self.load_samples(Some(f));
-                        self.engine.shared.lock().unwrap().kit = 0;
-                    }
+                {
+                    self.ask_file(ui.ctx(), Ask::SampleFolder);
+                }
                 let builtin = loaded.as_deref() == Some(samples::BUILTIN_NAME);
                 if loaded.is_some() && !builtin && ui.button("Use built-in kit").on_hover_text("The real drum kit that comes with Session Drummer").clicked() {
                     self.load_samples(None);
@@ -1483,13 +1665,11 @@ impl App {
             });
             if pick != mode {
                 if pick == samples::HAT_CUSTOM {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["wav", "flac", "aif", "aiff", "ogg", "mp3"]).pick_file() {
-                        self.set_hat(pick, Some(f));
-                    }
+                    self.ask_file(ui.ctx(), Ask::Hat);
                 } else {
                     self.set_hat(pick, None);
+                    self.engine.shared.lock().unwrap().audition.push((Piece::HatClosed, 100));
                 }
-                self.engine.shared.lock().unwrap().audition.push((Piece::HatClosed, 100));
             }
         }
         ui.add_space(8.0);
@@ -2157,11 +2337,8 @@ impl App {
                              files to add them all to the Map list.",
                         )
                         .clicked()
-                        && let Some(files) = rfd::FileDialog::new().add_filter("Drum key map", &["txt"]).pick_files()
                     {
-                        if let Some(m) = self.import_kit_maps(&files) {
-                            map = m;
-                        }
+                        self.ask_file(ui.ctx(), Ask::DrumMaps);
                     }
                 });
                 if !self.map_note.is_empty() {
@@ -2228,13 +2405,13 @@ impl App {
             ui.label(egui::RichText::new("USE IN ANY DAW").small().strong().color(ACCENT));
             ui.add_space(6.0);
             if ui.button("Save section as MIDI…").clicked() {
-                self.export(false, false);
+                self.export(ui.ctx(), false, false);
             }
             if ui.button("Save whole song as MIDI…").clicked() {
-                self.export(true, false);
+                self.export(ui.ctx(), true, false);
             }
             if ui.button("Quick save to Music folder").on_hover_text("Saves the whole song to Music / Session Drummer").clicked() {
-                self.export(true, true);
+                self.export(ui.ctx(), true, true);
             }
             let map = self.engine.shared.lock().unwrap().drum_map;
             if ui

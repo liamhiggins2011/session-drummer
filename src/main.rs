@@ -3,6 +3,7 @@
 
 mod demo;
 mod describe;
+mod dialog;
 mod drummap;
 mod engine;
 mod player;

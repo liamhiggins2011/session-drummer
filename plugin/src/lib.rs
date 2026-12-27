@@ -24,8 +24,10 @@ mod samples;
 mod synth;
 #[path = "../../src/describe.rs"]
 mod describe;
+#[path = "../../src/dialog.rs"]
+mod dialog;
 #[path = "../../src/listen/mod.rs"]
-#[allow(dead_code)] // "Listen to a song" is standalone-only for now (phase 2 brings it here)
+#[allow(dead_code)] // the file analysis is standalone-only; the plug-in listens live
 mod listen;
 #[path = "../../src/ui.rs"]
 #[allow(dead_code)]
@@ -35,20 +37,24 @@ mod engine;
 
 use groove::PPQ;
 use nih_plug::prelude::*;
+use ui::ListenCmd;
 use nih_plug_egui::{create_egui_editor, resizable_window::ResizableWindow, EguiState};
+use listen::live::Capture;
 use player::{Cue, Out, Player, Shared, CUE_HIGH, CUE_LOW};
 use std::sync::{Arc, Mutex};
 
 const CH10: u8 = 9;
 
 const STEREO: NonZeroU32 = NonZeroU32::new(2).unwrap();
+/// The Listen input: the band (or a bass/guitar track) for the drummer to learn.
+const LISTEN_IN: &[NonZeroU32] = &[STEREO];
 /// One stereo output per kit group (groove::GROUPS), dry, beside the full mix.
 const STEMS: &[NonZeroU32] = &[STEREO; 6];
 const STEM_NAMES: PortNames = PortNames {
     layout: Some("Multi-out (mix + 6 stems)"),
     main_input: None,
     main_output: Some("Mix"),
-    aux_inputs: &[],
+    aux_inputs: &["Listen"],
     aux_outputs: &["Kick", "Snare", "Toms", "Hi-hat", "Cymbals", "Percussion"],
 };
 
@@ -57,8 +63,8 @@ const INSTRUMENT_LAYOUTS: &[AudioIOLayout] = &[
     // each drum group on its own stereo pair after it
     // (every layout has them: hosts such as REAPER switch to whichever
     // layout they like, and a stems-less one would leave those outputs silent)
-    AudioIOLayout { main_input_channels: None, main_output_channels: NonZeroU32::new(2), aux_output_ports: STEMS, names: STEM_NAMES, ..AudioIOLayout::const_default() },
-    AudioIOLayout { main_input_channels: NonZeroU32::new(2), main_output_channels: NonZeroU32::new(2), aux_output_ports: STEMS, names: STEM_NAMES, ..AudioIOLayout::const_default() },
+    AudioIOLayout { main_input_channels: None, main_output_channels: NonZeroU32::new(2), aux_input_ports: LISTEN_IN, aux_output_ports: STEMS, names: STEM_NAMES, ..AudioIOLayout::const_default() },
+    AudioIOLayout { main_input_channels: NonZeroU32::new(2), main_output_channels: NonZeroU32::new(2), aux_input_ports: LISTEN_IN, aux_output_ports: STEMS, names: STEM_NAMES, ..AudioIOLayout::const_default() },
 ];
 /// The MIDI-only version has no audio at all (like a MIDI FX slot plug-in).
 const MIDI_LAYOUTS: &[AudioIOLayout] = &[AudioIOLayout::const_default()];
@@ -156,6 +162,11 @@ struct SessionDrummer<const KIND: u8> {
     was_playing: bool,
     /// MIDI FX: notes to send this block (passed-through and the drummer's), by time.
     events: Vec<NoteEvent<()>>,
+    /// What the Listen input heard (phase 2). The audio thread only `try_lock`s it.
+    capture: Arc<Mutex<Capture>>,
+    /// The layout in use has a main input (the FX's track audio).
+    main_in: bool,
+    listen_was_playing: bool,
 }
 
 impl<const KIND: u8> Default for SessionDrummer<KIND> {
@@ -175,6 +186,9 @@ impl<const KIND: u8> Default for SessionDrummer<KIND> {
             host_was_playing: false,
             was_playing: false,
             events: Vec::with_capacity(512),
+            capture: Arc::new(Mutex::new(Capture::new())),
+            main_in: false,
+            listen_was_playing: false,
         }
     }
 }
@@ -241,6 +255,55 @@ impl<const KIND: u8> SessionDrummer<KIND> {
             sh.cue = None;
         }
         self.host_was_playing = t.playing;
+    }
+
+    /// Store this block of the Listen input and the host's bar lines; when
+    /// the host stops after enough new bars, ask for a learn. Real-time safe:
+    /// never waits for the capture, never allocates.
+    /// True = start a learn now.
+    fn listen(&mut self, sh: &mut Shared, t: &Transport, buffer: &Buffer, aux: &AuxiliaryBuffers) -> bool {
+        let Ok(mut cap) = self.capture.try_lock() else {
+            // the analysis has it (only ever while stopped)
+            return false;
+        };
+        let frames = buffer.samples();
+        if sh.listen.on && t.playing && cap.ready() {
+            if let (Some(secs), Some(beats), Some(bpm)) = (t.pos_seconds(), t.pos_beats(), t.tempo) {
+                // the Listen port if the host feeds it, else the track's own input
+                match aux.inputs.first() {
+                    Some(b) if b.channels() > 0 && !(KIND == AUDIO_FX && self.main_in) => cap.write(b.as_slice_immutable(), self.sr, secs),
+                    _ if self.main_in => cap.write(buffer.as_slice_immutable(), self.sr, secs),
+                    _ => cap.level = 0.0,
+                }
+                let qpb = bar_ticks(t) / PPQ as f64;
+                cap.quarters_per_bar = qpb;
+                cap.beats_per_bar = t.time_sig_numerator.unwrap_or(4).clamp(1, 32) as u8;
+                let bar_start = t.bar_start_pos_beats().unwrap_or((beats / qpb).floor() * qpb);
+                let bar = t.bar_number().map(|b| b.max(0) as usize).unwrap_or((bar_start / qpb).round().max(0.0) as usize);
+                let spb = 60.0 / bpm;
+                cap.bar_line(bar, secs - (beats - bar_start) * spb, false);
+                cap.cover(bar);
+                // a bar line inside this block: its exact time
+                let next = bar_start + qpb;
+                let end = beats + frames as f64 / self.sr as f64 / spb;
+                if next > beats && next <= end {
+                    // (the next block covers bar + 1: a stop right on the line adds no bar)
+                    cap.bar_line(bar + 1, secs + (next - beats) * spb, true);
+                }
+                sh.listen.bar = bar as u32;
+            }
+        } else {
+            cap.level = 0.0;
+        }
+        let learn = !t.playing && self.listen_was_playing && sh.listen.on && cap.wants_learn() && !sh.listen.learning;
+        if learn {
+            sh.listen.learning = true;
+        }
+        self.listen_was_playing = t.playing;
+        sh.listen.level = cap.level;
+        sh.listen.new_bars = cap.new_bars;
+        sh.listen.covered = cap.covered_bars();
+        learn
     }
 
     /// A note-on from the host: C0…B0 cue a section (held notes are latched).
@@ -339,14 +402,36 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
     }
 
     fn task_executor(&mut self) -> TaskExecutor<Self> {
-        Box::new(|task| match task {
+        let (capture, app, params, shared) = (self.capture.clone(), self.app.clone(), self.params.clone(), self.shared.clone());
+        Box::new(move |task| match task {
             HostTask::SetTempo(bpm) => set_reaper_tempo(bpm),
+            HostTask::Learn => {
+                // analysis runs here, off the audio thread, while the host is stopped
+                let learned = capture.lock().unwrap().learn();
+                // SESSION_DRUMMER_LISTEN_TEST=<file>: write what was learned (a real-host check)
+                if let Some(out) = std::env::var_os("SESSION_DRUMMER_LISTEN_TEST") {
+                    let report = match &learned {
+                        Ok(h) => listen::summary(h, 0.0).to_string(),
+                        Err(e) => serde_json::json!({ "error": e }).to_string(),
+                    };
+                    let _ = std::fs::write(out, report + "\n");
+                }
+                if let Some(app) = app.lock().unwrap().as_mut() {
+                    match learned {
+                        Ok(h) => app.apply_live(h),
+                        Err(e) => app.set_status(e),
+                    }
+                    store_song(app, &params);
+                }
+                shared.lock().unwrap().listen.learning = false;
+            }
         })
     }
 
     fn editor(&mut self, async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         let app = self.app.clone();
         let params = self.params.clone();
+        let (capture, shared) = (self.capture.clone(), self.shared.clone());
         create_egui_editor(
             self.params.editor_state.clone(),
             None::<f32>,
@@ -371,12 +456,17 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
                         if let Some(t) = app.host_tempo_request.take() {
                             async_executor.execute_gui(HostTask::SetTempo(t));
                         }
-                        if let Ok(json) = serde_json::to_string(&app.save()) {
-                            let mut song = params.song.lock().unwrap();
-                            if *song != json {
-                                *song = json;
+                        match app.listen_cmd.take() {
+                            // the capture buffer is allocated here, never on the audio thread
+                            Some(ListenCmd::Ready) => capture.lock().unwrap().ensure_buffer(),
+                            Some(ListenCmd::Learn) => {
+                                shared.lock().unwrap().listen.learning = true;
+                                async_executor.execute_background(HostTask::Learn);
                             }
+                            Some(ListenCmd::Forget) => capture.lock().unwrap().clear(),
+                            None => {}
                         }
+                        store_song(app, &params);
                     }
                     None => {
                         egui::CentralPanel::default().show(ctx, |ui| ui.label("Starting the drummer…"));
@@ -386,8 +476,9 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
         )
     }
 
-    fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, _ctx: &mut impl InitContext<Self>) -> bool {
+    fn initialize(&mut self, layout: &AudioIOLayout, config: &BufferConfig, ctx: &mut impl InitContext<Self>) -> bool {
         self.sr = config.sample_rate;
+        self.main_in = layout.main_input_channels.is_some();
         self.gate = (0.09 * config.sample_rate) as u32;
         // SESSION_DRUMMER_REAPER_TEST=<file>: set REAPER's tempo to 123 and
         // write what REAPER reports back (a check that the REAPER API works)
@@ -414,6 +505,18 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
                 self.restored = song;
             }
             app.refresh();
+        }
+        drop(guard);
+        let mut sh = self.shared.lock().unwrap();
+        sh.listen.can = KIND != MIDI_FX;
+        sh.listen.own_input = KIND == AUDIO_FX;
+        sh.listen.vst3 = ctx.plugin_api() == PluginApi::Vst3;
+        if KIND == MIDI_FX {
+            sh.listen.on = false;
+        } else if sh.listen.on || (KIND == INSTRUMENT && std::env::var_os("SESSION_DRUMMER_LISTEN_TEST").is_some()) {
+            sh.listen.on = true;
+            // a project saved with listening on: ready before playback starts
+            self.capture.lock().unwrap().ensure_buffer();
         }
         true
     }
@@ -446,6 +549,7 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
             }
         }
         let transport = context.transport().clone();
+        let mut learn = false;
         let midi_on = {
             let shared = self.shared.clone();
             let mut sh = shared.lock().unwrap();
@@ -453,6 +557,9 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
                 self.cue_note(&mut sh, &transport, timing, note);
             }
             self.follow_host(&mut sh, &transport);
+            if KIND != MIDI_FX {
+                learn = self.listen(&mut sh, &transport, buffer, aux);
+            }
             for (t, p) in sh.trim.iter_mut().zip(self.params.levels()) {
                 *t = p.smoothed.next_step(frames as u32);
             }
@@ -471,6 +578,9 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
             self.was_playing = sh.playing;
             sh.midi_on
         };
+        if learn {
+            context.execute_background(HostTask::Learn);
+        }
         self.schedule_midi(frames as u32, midi_on && !Self::FX);
         for &(timing, on, note, vel) in &self.out {
             self.events.push(if on {
@@ -556,6 +666,18 @@ nih_export_vst3!(SessionDrummer<INSTRUMENT>, SessionDrummer<AUDIO_FX>, SessionDr
 pub enum HostTask {
     /// Set the host's project tempo (REAPER only).
     SetTempo(f32),
+    /// Learn the song from what the Listen input heard.
+    Learn,
+}
+
+/// Keep the song saved in the DAW project in step with the window.
+fn store_song(app: &ui::App, params: &DrummerParams) {
+    if let Ok(json) = serde_json::to_string(&app.save()) {
+        let mut song = params.song.lock().unwrap();
+        if *song != json {
+            *song = json;
+        }
+    }
 }
 
 /// REAPER's `SetCurrentBPM`, when running in REAPER as a CLAP plug-in.
