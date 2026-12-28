@@ -13,6 +13,16 @@ licensed under Creative Commons Attribution 4.0
 (https://creativecommons.org/licenses/by/4.0/). Changed: reduced to per-genre
 statistics by `tools/gmd_pockets.py`; no MIDI from the dataset is included.
 
+The amounts of variation and accent in `src/natural.rs` are tuned against
+figures measured from the same dataset.
+
+## Versilian Community Sample Library (CC0 1.0)
+
+The clap, tambourine, shaker and conga recordings in `assets/perc` come from
+VCSL by Versilian Studios, https://github.com/sgossner/VCSL, dedicated to the
+public domain under CC0 1.0 (`assets/perc/LICENSE-CC0-1.0.txt`). Trimmed,
+filtered and levelled by `tools/make-perc.py`.
+
 ## Airwindows Tape (MIT)
 
 Copyright (c) 2016, 2018 Chris Johnson (airwindows)

@@ -411,6 +411,8 @@ pub struct Kit {
     pub big: bool,
     /// Where the closed hi-hat comes from, and its recordings for built-in / custom.
     pub hat_mode: u8,
+    /// Recorded percussion for what the kit doesn't have; None = the synth.
+    pub perc: Option<std::sync::Arc<crate::samples::PercSet>>,
     pub hat_layers: Option<Arc<Vec<Layer>>>,
     svoices: Vec<SVoice>,
     last: [usize; NPIECE],
@@ -528,7 +530,7 @@ impl Bus {
 
 impl Kit {
     pub fn new() -> Kit {
-        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, hat_mode: 0, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default(), buzz: 0.0, buzz_f: [0.0; 2], trim: [1.0; 6], stems: [(0.0, 0.0); 6] }
+        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, hat_mode: 0, perc: None, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default(), buzz: 0.0, buzz_f: [0.0; 2], trim: [1.0; 6], stems: [(0.0, 0.0); 6] }
     }
     pub fn trigger(&mut self, piece: Piece, vel: u8, kit: usize, era: usize) {
         if matches!(piece, Piece::HatClosed | Piece::HatPedal) {
@@ -615,6 +617,16 @@ impl Kit {
                 return;
             }
         }
+        if kit == 0
+            && let Some(perc) = &self.perc
+                && let Some(mut sv) = crate::samples::layer_voice(perc.get(piece), piece, vel, rnd, &mut self.last, 1.0, e.width) {
+                    crate::samples::strike(&mut sv, piece, vel, rnd);
+                    if self.svoices.len() >= 64 {
+                        self.svoices.remove(0);
+                    }
+                    self.svoices.push(sv);
+                    return;
+                }
         let v = Voice::new(piece, vel, if kit == 0 { 0 } else if kit == 1 { 1 } else { 2 }, e, rnd);
         if v.gates() {
             self.gate = 1.0;
@@ -713,5 +725,59 @@ impl Kit {
         self.tone_r[0] += a * (r - self.tone_r[0]);
         self.tone_r[1] += a * (self.tone_r[0] - self.tone_r[1]);
         self.bus.master(self.tone_l[1], self.tone_r[1])
+    }
+}
+
+#[cfg(test)]
+mod perc_tests {
+    use super::*;
+
+    const PERC: [Piece; 5] = [Piece::Clap, Piece::Tambourine, Piece::Shaker, Piece::CongaHi, Piece::CongaLo];
+
+    /// A few hits of one drum: their loudness (RMS over 200 ms, dB) and when the first reaches a third of its peak (s).
+    fn hit(piece: Piece, perc: bool) -> (f32, f32) {
+        let mut k = Kit::new();
+        k.samples = Some(crate::samples::builtin().unwrap());
+        k.perc = perc.then(crate::samples::builtin_perc);
+        let (sr, mut e, mut start) = (44100.0, 0.0, 0.0);
+        for i in 0..8 {
+            k.trigger(piece, 100, 0, 3);
+            let x: Vec<f32> = (0..22050).map(|_| k.next(sr, 3)).map(|(l, r)| (l * l + r * r) / 2.0).collect();
+            if i == 0 {
+                let top = x.iter().copied().fold(0.0, f32::max);
+                start = x.iter().position(|v| *v > top / 9.0).unwrap() as f32 / sr;
+            }
+            e += x[..8820].iter().sum::<f32>() / 8820.0;
+        }
+        (10.0 * (e / 8.0).log10(), start)
+    }
+
+    /// The recordings replace the synth sounds without upsetting the mix or the timing.
+    #[test]
+    fn recorded_percussion_sits_where_the_synth_did() {
+        let mut off = Vec::new();
+        for p in PERC {
+            assert!(!crate::samples::builtin_perc().get(p).is_empty(), "{p:?}");
+            let ((synth, _), (real, start)) = (hit(p, false), hit(p, true));
+            println!("{p:?}: synth {synth:.1} dB, recorded {real:.1} dB, starts at {:.1} ms", start * 1000.0);
+            if (synth - real).abs() > 3.0 || start > 0.015 {
+                off.push(p);
+            }
+        }
+        assert!(off.is_empty(), "{off:?}");
+    }
+
+    /// Songs from before 0.11 keep the synth; so do the synth kits.
+    #[test]
+    fn without_the_recordings_the_synth_plays() {
+        for p in PERC {
+            for (perc, kit, recorded) in [(false, 0, false), (true, 0, true), (true, 1, false)] {
+                let mut k = Kit::new();
+                k.samples = Some(crate::samples::builtin().unwrap());
+                k.perc = perc.then(crate::samples::builtin_perc);
+                k.trigger(p, 100, kit, 3);
+                assert_eq!((k.svoices.len(), k.voices.len()), if recorded { (1, 0) } else { (0, 1) }, "{p:?} kit {kit}");
+            }
+        }
     }
 }

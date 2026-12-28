@@ -62,6 +62,7 @@ def section(name="Verse", bars=4, seed=1, meter="Four", **perf):
         "humanize": 0.0, "ghost": 0.3, "push": 0.0, "hat_open": 0.0, "variation": 0.3,
         "dynamics": 0.5, "crash_entry": False, "count_in": False, "ending": "Fill",
         "fill_complexity": 0.5, "swing16": None, "follow_rhythm": False,
+        "natural": False,  # as in songs from before 0.11
     }  # fmt: skip
     unknown = set(perf) - set(p)
     assert not unknown, f"no such setting: {unknown}"

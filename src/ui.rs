@@ -196,13 +196,15 @@ fn store_user_presets(list: &[UserPreset]) -> Result<(), String> {
     std::fs::write(&f, json).map_err(|e| e.to_string())
 }
 
-/// Use a saved preset on a section, keeping how that section starts and ends.
+/// Use a saved preset on a section, keeping how that section starts and ends
+/// and the song's "Natural playing" switch.
 pub fn apply_user_preset(perf: &mut Perf, pr: &UserPreset) {
-    let (crash_entry, count_in, ending) = (perf.crash_entry, perf.count_in, perf.ending);
+    let (crash_entry, count_in, ending, natural) = (perf.crash_entry, perf.count_in, perf.ending, perf.natural);
     *perf = pr.perf.clone();
     perf.crash_entry = crash_entry;
     perf.count_in = count_in;
     perf.ending = ending;
+    perf.natural = natural;
 }
 
 const UNDO_DEPTH: usize = 200;
@@ -504,7 +506,7 @@ impl App {
 
     /// Lay the song out from what was heard and play the recording along.
     fn apply_heard(&mut self, h: listen::Heard, stereo: &[f32], sr: f32) {
-        self.sections = listen::to_sections(&h, self.st());
+        self.sections = self.listened_sections(&h);
         self.listen_layout = self.sections.iter().map(|s| s.bars).collect();
         self.sel = 0;
         self.tempo = h.tempo;
@@ -531,7 +533,7 @@ impl App {
     /// the settings of every section that is still there under the same name;
     /// only its length and heard bars follow the song.
     pub fn apply_live(&mut self, h: listen::Heard) {
-        let mut sections = listen::to_sections(&h, self.st());
+        let mut sections = self.listened_sections(&h);
         if self.heard.as_ref().is_some_and(|o| o.live) {
             for (i, s) in sections.iter_mut().enumerate() {
                 if let Some(old) = self.sections.get(i).filter(|o| o.name == s.name) {
@@ -735,6 +737,8 @@ impl App {
             None => "Loading the built-in kit…".into(),
         };
         std::thread::spawn(move || {
+            let perc = samples::builtin_perc();
+            shared.lock().unwrap().perc = Some(perc);
             let res = match &folder {
                 Some(f) => samples::load(f).map(Arc::new),
                 None => samples::builtin(),
@@ -759,6 +763,19 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Is the song played the 0.11 way (`Perf::natural`)? Every section agrees.
+    fn natural(&self) -> bool {
+        self.sections.first().is_none_or(|s| s.perf.natural)
+    }
+
+    /// The song laid out from what was heard; the "Natural playing" switch stays as it was.
+    fn listened_sections(&self, h: &listen::Heard) -> Vec<Section> {
+        let mut sections = listen::to_sections(h, self.st());
+        let natural = self.natural();
+        sections.iter_mut().for_each(|s| s.perf.natural = natural);
+        sections
     }
 
     fn st(&self) -> &'static Style {
@@ -842,6 +859,7 @@ impl App {
         }
         sh.tempo = self.tempo;
         sh.big = self.st().big_snare;
+        sh.natural = self.natural();
         if sh.range != range {
             sh.range = range;
             if sh.pos < range.0 as f64 || sh.pos >= range.1 as f64 {
@@ -1198,7 +1216,7 @@ impl App {
                     .on_hover_text("Give the selected section the copied settings (feel, fills, sliders, parts). Its length, time signature and hand edits stay.")
                     .clicked()
                     && let Some(p) = &self.clip {
-                        self.sections[self.sel].perf = p.clone();
+                        self.sections[self.sel].perf = Perf { natural: self.natural(), ..p.clone() };
                     }
                 if ui.small_button("Copy settings").on_hover_text("Copy the selected section's settings, to paste onto another section").clicked() {
                     self.clip = Some(self.sections[self.sel].perf.clone());
@@ -1505,6 +1523,7 @@ impl App {
         let avail = ui.available_size();
         let pad = (avail.y - 200.0).min(avail.x - 330.0).clamp(220.0, 380.0);
         let (style_swing16, style_tempo, song_tempo) = (self.st().swing16, self.st().tempo, self.tempo);
+        let mut natural = self.natural();
         ui.horizontal(|ui| {
             let perf = &mut self.sections[sel].perf;
             xy_pad(ui, pad, &mut perf.complexity, &mut perf.loudness);
@@ -1549,8 +1568,15 @@ impl App {
                 slider_row(ui, "Humanize", &mut perf.humanize, 0.0..=1.0, "Tight", "Loose");
                 slider_row(ui, "Bar variation", &mut perf.variation, 0.0..=1.0, "Steady", "Restless");
                 slider_row(ui, "Dynamics", &mut perf.dynamics, 0.0..=1.0, "Even", "Wild");
+                ui.add_space(4.0);
+                ui.checkbox(&mut natural, "Natural playing (whole song)").on_hover_text(
+                    "Accents, ghost notes and small changes from bar to bar like a real drummer's, and recorded claps, tambourine, shaker and congas. Songs made before version 0.11 open with this off, so they sound as they did",
+                );
             });
         });
+        for s in self.sections.iter_mut().filter(|s| s.perf.natural != natural) {
+            s.perf.natural = natural;
+        }
         ui.add_space(12.0);
         // pattern view: the bar under the playhead (Follow), or any bar you step to
         let (a, b) = section_range(&self.sections, sel);
@@ -2910,6 +2936,7 @@ mod tests {
         src.count_in = true;
         src.ending = Ending::Stop;
         src.crash_entry = false;
+        src.natural = false; // saved before 0.11
         let pr = UserPreset { name: "x".into(), drummer: st.drummer.into(), perf: src };
         let mut perf = Perf::for_style(st);
         perf.complexity = 0.1;
@@ -2918,5 +2945,6 @@ mod tests {
         assert!(!perf.count_in);
         assert_eq!(perf.ending, Ending::Fill);
         assert!(perf.crash_entry);
+        assert!(perf.natural);
     }
 }

@@ -60,6 +60,7 @@ pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
         let total = ((end as f64 / tpsec) + 7.0) * sr as f64;
         let mut k = crate::synth::Kit::new();
         k.samples = Some(kit.clone());
+        k.perc = Some(crate::samples::builtin_perc());
         k.big = st.big_snare;
         let era = 3;
         let mut wav = hound::WavWriter::create(
@@ -93,6 +94,7 @@ pub fn cymbals(path: &Path) -> Result<(), String> {
     let sr = 44100.0f32;
     let mut k = crate::synth::Kit::new();
     k.samples = Some(kit);
+    k.perc = Some(crate::samples::builtin_perc());
     let hits = [Piece::Crash, Piece::China, Piece::Splash, Piece::Ride, Piece::China, Piece::China];
     let mut wav = hound::WavWriter::create(path, hound::WavSpec { channels: 2, sample_rate: sr as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int })
         .map_err(|e| e.to_string())?;
@@ -129,6 +131,7 @@ pub fn play_along(song: &Path, dir: &Path, drummer: Option<&str>, follow: bool, 
     let kit = Arc::new(crate::samples::load_builtin()?);
     let mut k = crate::synth::Kit::new();
     k.samples = Some(kit);
+    k.perc = Some(crate::samples::builtin_perc());
     k.big = st.big_snare;
     let era = 3;
     let stem = song.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "song".into());

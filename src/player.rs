@@ -32,6 +32,9 @@ pub struct Shared {
     pub follow_host: bool,
     /// Closed hi-hat source (samples::HAT_*) and its recordings for built-in / custom.
     pub hat_mode: u8,
+    /// Recorded percussion, once decoded, and whether this song uses it (`Perf::natural`).
+    pub perc: Option<Arc<crate::samples::PercSet>>,
+    pub natural: bool,
     pub hat_layers: Option<Arc<Vec<crate::samples::Layer>>>,
     /// Mixer: level / pan / mute / solo per kit group (groove::GROUPS).
     pub mix: [crate::synth::Channel; 6],
@@ -148,6 +151,8 @@ impl Shared {
             host_tempo: None,
             follow_host: true,
             hat_mode: crate::samples::HAT_KIT,
+            perc: None,
+            natural: false,
             hat_layers: None,
             mix: [crate::synth::Channel::default(); 6],
             trim: [1.0; 6],
@@ -217,6 +222,10 @@ impl Player {
         }
         self.kit.big = sh.big;
         self.kit.hat_mode = sh.hat_mode;
+        let perc = sh.perc.as_ref().filter(|_| sh.natural);
+        if self.kit.perc.as_ref().map(Arc::as_ptr) != perc.map(Arc::as_ptr) {
+            self.kit.perc = perc.cloned();
+        }
         self.kit.mix = sh.mix;
         self.kit.trim = sh.trim;
         if self.want_stems {

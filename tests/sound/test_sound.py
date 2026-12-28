@@ -20,10 +20,11 @@ def test_drummers_were_found():
     assert len(DRUMMERS) >= 28
 
 
+@pytest.mark.parametrize("natural", [False, True], ids=["as-before", "natural"])
 @pytest.mark.parametrize("name", DRUMMERS)
-def test_every_drummer_plays_cleanly(name):
+def test_every_drummer_plays_cleanly(name, natural):
     """Flat out: there is sound, on the kick and snare too, and it never clips."""
-    a = play(song(name, [section(bars=8, loudness=1.0, complexity=0.8, crash_entry=True)]), 20)
+    a = play(song(name, [section(bars=8, loudness=1.0, complexity=0.8, crash_entry=True, natural=natural)]), 20)
     assert np.isfinite(a).all()
     assert db(np.abs(a[MIX]).max()) < -0.1, "clips"
     assert -30 < rms_db(a[MIX]) < -12, "far too quiet or too loud"
@@ -98,12 +99,26 @@ def test_a_song_plays_the_same_every_time_the_plugin_loads():
     assert len(set(runs)) == 1
 
 
+@pytest.mark.parametrize("kind", ["Clap", "Tambourine", "Shaker", "Congas"])
+def test_recorded_percussion_replaces_the_synth(kind):
+    """Different sound, same place in the mix; songs from before 0.11 keep the synth."""
+    part = {"on": True, "var": 2}
+    out = "snare" if kind == "Clap" else "perc"  # claps share the snare's fader
+    # nothing else on that fader plays, so only the percussion can differ
+    quiet = {} if out == "perc" else {"kick_snare": {"on": False, "var": 0}, "fills": 0.0}
+    old, new = (stem(play(song(sections=[section(bars=2, perc=part, perc_kind=kind, natural=n, **quiet)]), 4.8), out) for n in (False, True))
+    assert rms_db(old) > -60
+    assert not np.array_equal(old, new)
+    assert abs(rms_db(old) - rms_db(new)) < 4
+
+
 # ---- has the sound changed? ----
 
 REFERENCE_SONGS = {
     "grunge chorus": ("Rhett", dict(loudness=0.9, complexity=0.6, crash_entry=True)),
     "quiet verse": ("Iris", dict(loudness=0.3, complexity=0.3)),
     "electronic": ("Nova", dict(loudness=0.7, complexity=0.5)),
+    "natural verse": ("Rhett", dict(loudness=0.6, complexity=0.5, natural=True, perc={"on": True, "var": 1})),
 }
 
 
