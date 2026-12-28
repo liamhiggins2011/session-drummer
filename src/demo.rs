@@ -62,6 +62,7 @@ pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
         k.samples = Some(kit.clone());
         k.perc = Some(crate::samples::builtin_perc());
         k.big = st.big_snare;
+        k.clear = true;
         let era = 3;
         let mut wav = hound::WavWriter::create(
             dir.join(format!("{:02}-{}-{}.wav", STYLES.iter().position(|s| s.drummer == st.drummer).unwrap_or(0) + 1, st.drummer, st.genre.replace(['&', ' '], ""))),

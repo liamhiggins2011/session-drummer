@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.12.0 — unreleased
+
+### New
+- **Preset library.** "More presets…" opens a hundred ways to play a section,
+  in ten groups from verses to outros, with search and "Surprise me". They set
+  every control, work with every drummer and can be tried while the song plays.
+- **Hi-hats stay closed until the drummer opens them.** Verses used to play
+  about two thirds of the hi-hat strokes open or half open; real drummers open
+  about one or two in ten. Washy styles still wash, mostly in loud sections.
+- **Every drummer has their own beats.** The kick now plays two-bar figures
+  written for each of the 28 drummers; before, many shared the same bar.
+- **A clearer kit.** Less rumble under the kick, more of what speakers can
+  play, and wider cymbals. "Clearer low end, wider cymbals" under Sound era.
+- **New fills.** They move back up the kit as well as down, use triplets and
+  quick doubles, leave space, and put the kick between the hands. Styles in
+  6/8, 9/8 and 12/8 keep their old fills for now.
+- **Drum map: "Half-open hat plays as"** Open hat or Closed hat, for drum
+  plug-ins without a half-open note.
+- Songs made before 0.12 sound exactly as they did. "New beats, hats and
+  fills" under Details turns the new playing on for the whole song.
+
 ## 0.11.0 — 2026-12-28
 
 ### New

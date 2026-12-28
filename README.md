@@ -10,7 +10,7 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 
 ## What's in it
 
-- 28 drummers across 17 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets.
+- 28 drummers across 17 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets. A library of 100 more presets works with all of them.
 - An XY pad for simple to complex and soft to loud, plus knobs for fills and swing. Swing can sit on 8ths or 16ths, and the feel can be half time, normal, double time or Auto, which picks from the song's tempo.
 - Per-section controls: fill complexity, push/pull, ghost notes, open or closed hi-hat, humanize, bar-to-bar variation and dynamics. There are also per-kit-piece pattern sliders. Copy one section's settings and paste them onto another.
 - **Listen live** (plug-ins): turn on Listen, play the song through once in your DAW and stop. The drummer learns its sections, energy and bass rhythm and plays to them. Session Drummer hears whatever you send to its Listen sidechain input; Session Drummer FX hears the track it's on.

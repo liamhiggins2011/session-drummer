@@ -68,6 +68,10 @@ pub struct App {
     find_open: bool,
     find_kick: [bool; 16],
     find_snare: [bool; 16],
+    /// The preset library: the window, the group shown and what was typed.
+    presets_open: bool,
+    presets_group: usize,
+    presets_search: String,
     /// Undo / redo of song edits (the section list as it was before each change).
     undo: Vec<Vec<Section>>,
     redo: Vec<Vec<Section>>,
@@ -199,12 +203,10 @@ fn store_user_presets(list: &[UserPreset]) -> Result<(), String> {
 /// Use a saved preset on a section, keeping how that section starts and ends
 /// and the song's "Natural playing" switch.
 pub fn apply_user_preset(perf: &mut Perf, pr: &UserPreset) {
-    let (crash_entry, count_in, ending, natural) = (perf.crash_entry, perf.count_in, perf.ending, perf.natural);
+    let was = perf.clone();
     *perf = pr.perf.clone();
-    perf.crash_entry = crash_entry;
-    perf.count_in = count_in;
-    perf.ending = ending;
-    perf.natural = natural;
+    (perf.crash_entry, perf.count_in, perf.ending) = (was.crash_entry, was.count_in, was.ending);
+    perf.play_as(&was);
 }
 
 const UNDO_DEPTH: usize = 200;
@@ -240,6 +242,9 @@ pub struct Saved {
     /// Plug-in: listening to the Listen input (off for songs from 0.9 and before).
     #[serde(default)]
     pub listen_live: bool,
+    /// The clearer mix of the built-in kit (off for songs from before 0.12).
+    #[serde(default)]
+    pub clear: bool,
 }
 
 /// Plug-in only: what the window asks of the Listen input.
@@ -334,6 +339,9 @@ impl App {
             drag_edge: None,
             clip: None,
             find_open: false,
+            presets_open: false,
+            presets_group: 0,
+            presets_search: String::new(),
             find_kick: [false; 16],
             find_snare: [false; 16],
             undo: Vec::new(),
@@ -426,6 +434,7 @@ impl App {
             drum_map: (sh.drum_map != gm_map()).then(|| sh.drum_map.to_vec()),
             heard: self.heard.clone(),
             listen_live: sh.listen.on,
+            clear: sh.clear,
         }
     }
 
@@ -450,6 +459,7 @@ impl App {
             sh.kit = s.kit.min(synth::KITS.len() - 1);
             sh.era = s.era.min(synth::ERAS.len() - 1);
             sh.volume = s.volume;
+            sh.clear = s.clear;
             sh.sound_on = s.sound_on;
             sh.midi_on = s.midi_on;
             sh.follow_host = s.follow_host;
@@ -777,11 +787,30 @@ impl App {
         }
     }
 
-    /// The song laid out from what was heard; the "Natural playing" switch stays as it was.
+    /// Does the song use the 0.12 hi-hats and fills? Every section agrees.
+    fn hats_fills(&self) -> bool {
+        self.sections.first().is_none_or(|s| s.perf.hats_fills)
+    }
+
+    /// Turn the 0.12 hi-hats and fills on or off for the whole song.
+    pub fn set_hats_fills(&mut self, on: bool) {
+        for s in self.sections.iter_mut().filter(|s| s.perf.hats_fills != on) {
+            s.perf.hats_fills = on;
+        }
+    }
+
+    /// Use the clearer 0.12 mix of the built-in kit?
+    #[allow(dead_code)] // the plug-in needs it
+    pub fn set_clear(&mut self, on: bool) {
+        self.engine.shared.lock().unwrap().clear = on;
+    }
+
+    /// The song laid out from what was heard; the whole-song switches stay as they were.
     fn listened_sections(&self, h: &listen::Heard) -> Vec<Section> {
         let mut sections = listen::to_sections(h, self.st());
-        let natural = self.natural();
-        sections.iter_mut().for_each(|s| s.perf.natural = natural);
+        if let Some(was) = self.sections.first() {
+            sections.iter_mut().for_each(|s| s.perf.play_as(&was.perf));
+        }
         sections
     }
 
@@ -1010,6 +1039,7 @@ impl App {
         self.drum_map_window(ctx);
         self.describe_window(ctx);
         self.find_window(ctx);
+        self.presets_window(ctx);
         self.listen_poll();
         if !ctx.wants_keyboard_input() {
             // take the key so a focused button doesn't also get "clicked" by it
@@ -1223,7 +1253,9 @@ impl App {
                     .on_hover_text("Give the selected section the copied settings (feel, fills, sliders, parts). Its length, time signature and hand edits stay.")
                     .clicked()
                     && let Some(p) = &self.clip {
-                        self.sections[self.sel].perf = Perf { natural: self.natural(), ..p.clone() };
+                        let mut p = p.clone();
+                        p.play_as(&self.sections[self.sel].perf);
+                        self.sections[self.sel].perf = p;
                     }
                 if ui.small_button("Copy settings").on_hover_text("Copy the selected section's settings, to paste onto another section").clicked() {
                     self.clip = Some(self.sections[self.sel].perf.clone());
@@ -1387,7 +1419,16 @@ impl App {
             });
         });
         ui.add_space(12.0);
-        ui.label(egui::RichText::new("PRESETS — apply to the selected section").small().strong().color(DIM));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("PRESETS").small().strong().color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let on = self.presets_open;
+                let b = egui::Button::new(egui::RichText::new("More presets…").small().color(if on { Color32::BLACK } else { TEXT })).fill(if on { ACCENT } else { CARD });
+                if ui.add(b).on_hover_text("A hundred ways to play the selected section, with any drummer").clicked() {
+                    self.presets_open = !on;
+                }
+            });
+        });
         ui.add_space(4.0);
         let mut apply = None;
         egui::Grid::new("presets").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
@@ -1531,6 +1572,7 @@ impl App {
         let pad = (avail.y - 200.0).min(avail.x - 330.0).clamp(220.0, 380.0);
         let (style_swing16, style_tempo, song_tempo) = (self.st().swing16, self.st().tempo, self.tempo);
         let mut natural = self.natural();
+        let mut hats_fills = self.hats_fills();
         ui.horizontal(|ui| {
             let perf = &mut self.sections[sel].perf;
             xy_pad(ui, pad, &mut perf.complexity, &mut perf.loudness);
@@ -1575,14 +1617,20 @@ impl App {
                 slider_row(ui, "Humanize", &mut perf.humanize, 0.0..=1.0, "Tight", "Loose");
                 slider_row(ui, "Bar variation", &mut perf.variation, 0.0..=1.0, "Steady", "Restless");
                 slider_row(ui, "Dynamics", &mut perf.dynamics, 0.0..=1.0, "Even", "Wild");
-                ui.add_space(4.0);
+                ui.add_space(1.0);
                 ui.checkbox(&mut natural, "Natural playing (whole song)").on_hover_text(
                     "Accents, ghost notes and small changes from bar to bar like a real drummer's, and recorded claps, tambourine, shaker and congas. Songs made before version 0.11 open with this off, so they sound as they did",
                 );
+                ui.add_enabled_ui(natural, |ui| {
+                    ui.checkbox(&mut hats_fills, "New beats, hats and fills").on_hover_text(
+                        "For the whole song. Hi-hats stay mostly closed and open where a drummer would open them, and fills move around the kit with triplets, quick doubles and space. Works with Natural playing. Songs made before version 0.12 open with this off, so they sound as they did",
+                    );
+                });
             });
         });
         self.set_natural(natural);
-        ui.add_space(12.0);
+        self.set_hats_fills(hats_fills);
+        ui.add_space(4.0);
         // pattern view: the bar under the playhead (Follow), or any bar you step to
         let (a, b) = section_range(&self.sections, sel);
         let meter = self.sections[sel].meter;
@@ -1724,6 +1772,11 @@ impl App {
             });
             ui.label(egui::RichText::new(synth::ERAS[era].blurb).small().color(DIM));
             sh.era = era;
+            let builtin = sh.kit == 0 && sh.samples.as_ref().is_some_and(|s| s.builtin);
+            let mut clear = sh.clear;
+            ui.add_enabled(builtin, egui::Checkbox::new(&mut clear, "Clearer low end, wider cymbals"))
+                .on_hover_text("Less rumble under the kick and more of what speakers can play. For the built-in recorded kit; songs from before 0.12 open with it off.");
+            sh.clear = clear;
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -2223,6 +2276,94 @@ impl App {
 
     /// "Find by pattern" (like EZdrummer's Tap2Find or Addictive Drums' Grid
     /// Search): draw a bar of kick and snare, get the closest drummers.
+    /// The preset library. It stays open while the song plays, to try one
+    /// preset after another on the selected section.
+    fn presets_window(&mut self, ctx: &egui::Context) {
+        if !self.presets_open {
+            return;
+        }
+        let mut open = true;
+        let mut pick: Option<&'static library::Preset> = None;
+        let st = self.st();
+        let section = self.sections[self.sel].name.clone();
+        egui::Window::new("Preset library")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(ctx.screen_rect().center() - Vec2::new(300.0, 240.0))
+            .show(ctx, |ui| {
+                ui.set_width(600.0);
+                ui.label(egui::RichText::new(format!("Click one to play the selected {section} that way, with {}. Undo takes it back.", st.drummer)).color(DIM).size(12.5));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.presets_search).hint_text("Search: shaker, half time, soft…").desired_width(230.0));
+                    if !self.presets_search.is_empty() && ui.small_button("Clear").clicked() {
+                        self.presets_search.clear();
+                    }
+                    if ui.button("Surprise me").on_hover_text("Pick any preset from the whole library").clicked() {
+                        let all: Vec<_> = library::LIBRARY.iter().enumerate().flat_map(|(g, (_, l))| l.iter().map(move |p| (g, p))).collect();
+                        let perf = &self.sections[self.sel].perf;
+                        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+                        let mut i = (Rng::new(seed).next() % all.len() as u64) as usize;
+                        if all[i].1.is_on(perf, st) {
+                            i = (i + 1) % all.len(); // something new every time
+                        }
+                        self.presets_group = all[i].0;
+                        self.presets_search.clear();
+                        pick = Some(all[i].1);
+                    }
+                });
+                ui.add_space(4.0);
+                let typed = self.presets_search.trim().to_string();
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (name, _)) in library::LIBRARY.iter().enumerate() {
+                        if ui.selectable_label(typed.is_empty() && self.presets_group == i, *name).clicked() {
+                            self.presets_group = i;
+                            self.presets_search.clear();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let shown: Vec<&'static library::Preset> = if typed.is_empty() {
+                    library::LIBRARY[self.presets_group].1.iter().collect()
+                } else {
+                    library::LIBRARY.iter().flat_map(|(g, l)| l.iter().filter(|p| p.matches(g, &typed))).collect()
+                };
+                if shown.is_empty() {
+                    ui.label(egui::RichText::new("Nothing matches. Try a drum, a feel or a part of the song.").color(DIM));
+                }
+                let perf = &self.sections[self.sel].perf;
+                egui::ScrollArea::vertical().id_salt("preset_library").auto_shrink([false, false]).max_height(270.0).min_scrolled_height(270.0).show(ui, |ui| {
+                    egui::Grid::new("preset_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                        for (i, pr) in shown.iter().enumerate() {
+                            let on = pr.is_on(perf, st);
+                            let mut text = egui::text::LayoutJob::default();
+                            text.append(pr.name, 0.0, egui::TextFormat::simple(FontId::proportional(14.0), if on { ACCENT } else { TEXT }));
+                            text.append(&format!("\n{}", pr.about), 0.0, egui::TextFormat::simple(FontId::proportional(11.5), DIM));
+                            let stroke = if on { Stroke::new(1.5_f32, ACCENT) } else { Stroke::NONE };
+                            let b = egui::Button::new(text).min_size(Vec2::new(288.0, 46.0)).fill(CARD).stroke(stroke);
+                            // names line up on the left
+                            let left = egui::Layout::top_down(egui::Align::Min);
+                            if ui.allocate_ui_with_layout(Vec2::new(288.0, 46.0), left, |ui| {
+                                ui.spacing_mut().button_padding.x = 12.0;
+                                ui.add(b)
+                            }).inner.clicked() {
+                                pick = Some(pr);
+                            }
+                            if i % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(pr) = pick {
+            pr.apply(&mut self.sections[self.sel].perf, st);
+            self.status = format!("{} on the {section}", pr.name);
+        }
+        self.presets_open = open;
+    }
+
     fn find_window(&mut self, ctx: &egui::Context) {
         if !self.find_open {
             return;
@@ -2376,6 +2517,21 @@ impl App {
                     ui.label(egui::RichText::new(&self.map_note).small().color(DIM));
                 }
                 ui.add_space(6.0);
+                // General MIDI has no half-open hat, so let people choose what it becomes
+                ui.horizontal(|ui| {
+                    ui.label("Half-open hat plays as");
+                    for (as_piece, name) in [(Piece::HatOpen, "Open hat"), (Piece::HatClosed, "Closed hat")] {
+                        let note = map[as_piece.idx()];
+                        if ui
+                            .selectable_label(map[Piece::HatHalf.idx()] == note, name)
+                            .on_hover_text("General MIDI has no half-open hi-hat. If another drum plug-in sounds too washy, choose Closed hat; if yours has a half-open note, set it below")
+                            .clicked()
+                        {
+                            map[Piece::HatHalf.idx()] = note;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
                 egui::Grid::new("map-grid").num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
                     for (i, p) in Piece::ALL.iter().enumerate() {
                         ui.label(p.label());
@@ -2416,7 +2572,7 @@ impl App {
                 let mut dup = Vec::new();
                 for a in Piece::ALL {
                     for b in Piece::ALL {
-                        if a.idx() < b.idx() && map[a.idx()] == map[b.idx()] && !matches!((a, b), (Piece::HatOpen, Piece::HatHalf)) {
+                        if a.idx() < b.idx() && map[a.idx()] == map[b.idx()] && !matches!((a, b), (Piece::HatOpen | Piece::HatClosed, Piece::HatHalf)) {
                             dup.push(format!("{} + {}", a.label(), b.label()));
                         }
                     }

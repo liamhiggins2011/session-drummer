@@ -207,6 +207,56 @@ fn old_songs_open_with_natural_playing_off() {
     assert!(w.app().save().sections.iter().all(|s| !s.perf.natural));
 }
 
+/// Library presets change the selected section only, undo takes them back, and
+/// "Surprise me" always brings something else.
+#[test]
+fn library_presets_play_on_the_selected_section() {
+    let mut w = Window::open(MIN_SIZE);
+    let before = w.app().save().sections;
+    let sel = w.app().save().sel;
+    w.click("More presets…");
+    w.click("Tom Grooves");
+    w.click("Ritual\nToms and congas, no snare or kick");
+    let after = w.app().save().sections;
+    for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+        assert_eq!(a.perf != b.perf, i == sel, "section {i}");
+    }
+    assert!(!after[sel].perf.kick_snare.on && after[sel].perf.perc.on);
+    w.click("Undo");
+    assert!(w.app().save().sections[sel].perf == before[sel].perf);
+    for _ in 0..20 {
+        let was = w.app().save().sections[sel].perf.clone();
+        w.click("Surprise me");
+        assert!(w.app().save().sections[sel].perf != was);
+    }
+}
+
+const HATS_FILLS: &str = "New beats, hats and fills";
+
+/// Songs from 0.11 have Natural playing but not the 0.12 hats and fills: they
+/// open and save as they were, and one click brings them up to date.
+#[test]
+fn songs_from_0_11_open_with_their_own_hats_and_fills() {
+    let mut w = Window::open(BASE_SIZE);
+    assert!(w.app().sections.iter().all(|s| s.perf.new_hands()), "new songs have them");
+    let mut old = serde_json::to_value(w.app().save()).unwrap();
+    for s in old["sections"].as_array_mut().unwrap() {
+        s["perf"].as_object_mut().unwrap().remove("hats_fills");
+    }
+    assert!(w.app().save().clear, "new songs have the clearer mix");
+    old.as_object_mut().unwrap().remove("clear");
+    w.h.state_mut().restore(&serde_json::from_value(old).unwrap());
+    w.h.run_steps(3);
+    assert!(w.app().save().sections.iter().all(|s| s.perf.natural && !s.perf.hats_fills));
+    assert!(!w.app().save().clear, "and the kit is mixed as it was");
+    w.click("+ Add section");
+    assert!(w.app().sections.iter().all(|s| !s.perf.hats_fills), "adding a section doesn't change it");
+    w.click(HATS_FILLS);
+    assert!(w.app().sections.iter().all(|s| s.perf.new_hands()));
+    w.click("Undo");
+    assert!(w.app().sections.iter().all(|s| !s.perf.hats_fills));
+}
+
 #[test]
 fn section_buttons_change_the_section() {
     let mut w = Window::open(BASE_SIZE);
@@ -301,6 +351,7 @@ fn pictures_of_the_window_match() {
         ("mixer", BASE_SIZE, "Mixer"),
         ("find-by-pattern", BASE_SIZE, "Find by pattern…"),
         ("drum-map", BASE_SIZE, "Drum map: General MIDI"),
+        ("preset-library", MIN_SIZE, "More presets…"),
     ] {
         let mut w = Window::open(size);
         w.click(view);

@@ -31,6 +31,8 @@ pub struct Shared {
     /// Plug-in only: start/stop and position follow the host's transport.
     pub follow_host: bool,
     /// Closed hi-hat source (samples::HAT_*) and its recordings for built-in / custom.
+    /// The clearer 0.12 mix of the built-in kit (`Kit::clear`).
+    pub clear: bool,
     pub hat_mode: u8,
     /// Recorded percussion, once decoded, and whether this song uses it (`Perf::natural`).
     pub perc: Option<Arc<crate::samples::PercSet>>,
@@ -139,6 +141,7 @@ impl Shared {
             era: 3,
             samples: None,
             big: false,
+            clear: true,
             sound_on: true,
             midi_on: true,
             drum_map: crate::groove::gm_map(),
@@ -221,6 +224,7 @@ impl Player {
             self.kit.samples = sh.samples.clone();
         }
         self.kit.big = sh.big;
+        self.kit.clear = sh.clear && sh.kit == 0;
         self.kit.hat_mode = sh.hat_mode;
         let perc = sh.perc.as_ref().filter(|_| sh.natural);
         if self.kit.perc.as_ref().map(Arc::as_ptr) != perc.map(Arc::as_ptr) {

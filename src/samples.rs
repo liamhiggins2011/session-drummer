@@ -21,6 +21,8 @@ pub struct Layer {
 }
 
 pub struct SampleKit {
+    /// The kit that comes with the program.
+    pub builtin: bool,
     pub name: String,
     pub folder: PathBuf,
     /// Velocity layers per piece, softest first.
@@ -264,7 +266,8 @@ pub const BUILTIN_NAME: &str = "Built-in Kit (Salamander Drumkit)";
 /// Alexander Holm, CC BY-SA 3.0) — works with nothing installed.
 pub fn load_builtin() -> Result<SampleKit, String> {
     let files = builtin_kit::FILES.iter().map(|(n, b)| Src::Mem(n, b)).collect();
-    load_from(files, BUILTIN_NAME.to_string(), PathBuf::new())
+    let kit = load_from(files, BUILTIN_NAME.to_string(), PathBuf::new())?;
+    Ok(SampleKit { builtin: true, ..kit })
 }
 
 /// The built-in kit, decoded once and shared by every window and every
@@ -524,7 +527,7 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
             decay[sp] = 4.0;
         }
     }
-    Ok(SampleKit { name, folder, pieces, alt, pitch, decay, drive, drums, files: count, buzz })
+    Ok(SampleKit { builtin: false, name, folder, pieces, alt, pitch, decay, drive, drums, files: count, buzz })
 }
 
 fn share(layers: &[Layer]) -> Vec<Layer> {

@@ -505,6 +505,11 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
             if !song.is_empty() && song != self.restored {
                 if song == UNTOUCHED_BEFORE_NATURAL {
                     app.set_natural(false);
+                    app.set_hats_fills(false);
+                    app.set_clear(false);
+                } else if song == UNTOUCHED_BEFORE_HATS_FILLS {
+                    app.set_hats_fills(false);
+                    app.set_clear(false);
                 } else if let Ok(saved) = serde_json::from_str::<ui::Saved>(&song) {
                     app.restore(&saved);
                 }
@@ -679,16 +684,23 @@ pub enum HostTask {
 /// Stands in for the song of a project where the drummer was never touched
 /// and that was saved before 0.11 (see `mark_untouched`).
 const UNTOUCHED_BEFORE_NATURAL: &str = "untouched before 0.11";
+/// The same for 0.11, before the 0.12 hi-hats and fills.
+const UNTOUCHED_BEFORE_HATS_FILLS: &str = "untouched before 0.12";
 
 /// A drummer nobody changed saves no song and opens with the starting one.
 /// New songs start with "Natural playing" on, so in a project from before
-/// 0.11 that would change how it sounds: mark it, to open with it off.
+/// 0.11 that would change how it sounds: mark it, to open with it off. The
+/// 0.12 hi-hats and fills likewise.
 fn mark_untouched(state: &mut PluginState) {
     let mut v = state.version.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
-    let before = (v.next().unwrap_or(0), v.next().unwrap_or(0)) < (0, 11);
+    let mark = match (v.next().unwrap_or(0), v.next().unwrap_or(0)) {
+        v if v < (0, 11) => UNTOUCHED_BEFORE_NATURAL,
+        v if v < (0, 12) => UNTOUCHED_BEFORE_HATS_FILLS,
+        _ => return,
+    };
     if let Some(song) = state.fields.get_mut("song")
-        && before && song == "\"\"" {
-            *song = format!("\"{UNTOUCHED_BEFORE_NATURAL}\"");
+        && song == "\"\"" {
+            *song = format!("\"{mark}\"");
         }
 }
 

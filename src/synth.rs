@@ -409,6 +409,9 @@ pub struct Kit {
     pub voices: Vec<Voice>,
     pub samples: Option<Arc<SampleKit>>,
     pub big: bool,
+    /// Clearer low end and wider overheads for the built-in kit; off in songs
+    /// from before 0.12.
+    pub clear: bool,
     /// Where the closed hi-hat comes from, and its recordings for built-in / custom.
     pub hat_mode: u8,
     /// Recorded percussion for what the kit doesn't have; None = the synth.
@@ -453,6 +456,14 @@ impl Biquad {
         };
         Biquad { b: [b0 / a0, b1 / a0, b2 / a0], a: [a1 / a0, a2 / a0], z: [[0.0; 2]; 2] }
     }
+    /// 12 dB per octave, Butterworth.
+    fn highpass(sr: f32, f: f32) -> Biquad {
+        let (sn, cs) = (TAU * f / sr).sin_cos();
+        let al = sn / 2f32.sqrt();
+        let a0 = 1.0 + al;
+        let b = (1.0 + cs) / 2.0 / a0;
+        Biquad { b: [b, -2.0 * b, b], a: [-2.0 * cs / a0, (1.0 - al) / a0], z: [[0.0; 2]; 2] }
+    }
     fn peak(sr: f32, f: f32, db: f32, q: f32) -> Biquad {
         let a = 10f32.powf(db / 40.0);
         let w = TAU * f / sr;
@@ -484,16 +495,29 @@ struct Bus {
     snare: [Biquad; 2],
     env: f32,
     gain: f32,
+    /// The 0.12 mix of the built-in kit (`Kit::clear`).
+    clear: bool,
+    rumble: Biquad,
 }
 
 impl Bus {
-    fn prepare(&mut self, sr: f32) {
+    fn prepare(&mut self, sr: f32, clear: bool) {
+        if self.clear != clear {
+            (self.clear, self.sr) = (clear, 0.0);
+        }
         if self.sr != sr {
             self.sr = sr;
             // kick: weight in the sub, a little beater click
             self.kick = [Biquad::shelf(sr, 70.0, 5.0, false), Biquad::peak(sr, 3500.0, 2.5, 1.2)];
             // snare: body and crack
             self.snare = [Biquad::peak(sr, 210.0, 3.0, 1.0), Biquad::shelf(sr, 5000.0, 3.5, true)];
+            if clear {
+                // The kick recordings peak at 42 Hz, below most speakers, and
+                // the boost above made over half of the whole kit's energy sub
+                // bass. Take the rumble out and put the weight where it's heard.
+                self.rumble = Biquad::highpass(sr, 54.0);
+                self.kick = [Biquad::peak(sr, 85.0, 5.5, 0.9), Biquad::peak(sr, 3500.0, 6.0, 1.0)];
+            }
             self.gain = 1.0;
             self.tape = [airwindows::TapeChannel::new(sr); 2];
         }
@@ -501,6 +525,7 @@ impl Bus {
     fn group(&mut self, g: usize, ch: usize, x: f32) -> f32 {
         match g {
             0 => {
+                let x = if self.clear { self.rumble.run(ch, x) } else { x };
                 let y = self.kick[0].run(ch, x);
                 self.kick[1].run(ch, y)
             }
@@ -530,7 +555,7 @@ impl Bus {
 
 impl Kit {
     pub fn new() -> Kit {
-        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, hat_mode: 0, perc: None, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default(), buzz: 0.0, buzz_f: [0.0; 2], trim: [1.0; 6], stems: [(0.0, 0.0); 6] }
+        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, clear: false, hat_mode: 0, perc: None, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default(), buzz: 0.0, buzz_f: [0.0; 2], trim: [1.0; 6], stems: [(0.0, 0.0); 6] }
     }
     pub fn trigger(&mut self, piece: Piece, vel: u8, kit: usize, era: usize) {
         if matches!(piece, Piece::HatClosed | Piece::HatPedal) {
@@ -644,7 +669,8 @@ impl Kit {
     pub fn next(&mut self, sr: f32, era: usize) -> (f32, f32) {
         let e = ERAS[era.min(ERAS.len() - 1)];
         let n = self.noise();
-        self.bus.prepare(sr);
+        let clear = self.clear && self.samples.as_ref().is_some_and(|s| s.builtin);
+        self.bus.prepare(sr, clear);
         let mut l = 0.0;
         let mut r = 0.0;
         let mut send = 0.0;
@@ -710,7 +736,7 @@ impl Kit {
         r += rr * e.room;
         // stereo width
         let mid = (l + r) * 0.5;
-        let side = (l - r) * 0.5 * e.width;
+        let side = (l - r) * 0.5 * e.width * if clear { 1.45 } else { 1.0 };
         let (mut l, mut r) = (mid + side, mid - side);
         // tape / console warmth
         if e.drive > 0.0 {
