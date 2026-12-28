@@ -21,6 +21,10 @@
 - Songs made before 0.12 sound exactly as they did. "New beats, hats and
   fills" under Details turns the new playing on for the whole song.
 
+### Fixed
+- **Unreadable window when Windows or macOS is set to light mode.** The program
+  mixed white buttons and near-black text into its dark window. It now stays dark.
+
 ## 0.11.0 — 2026-12-28
 
 ### New

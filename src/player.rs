@@ -30,9 +30,9 @@ pub struct Shared {
     pub host_tempo: Option<f32>,
     /// Plug-in only: start/stop and position follow the host's transport.
     pub follow_host: bool,
-    /// Closed hi-hat source (samples::HAT_*) and its recordings for built-in / custom.
     /// The clearer 0.12 mix of the built-in kit (`Kit::clear`).
     pub clear: bool,
+    /// Closed hi-hat source (samples::HAT_*) and its recordings for built-in / custom.
     pub hat_mode: u8,
     /// Recorded percussion, once decoded, and whether this song uses it (`Perf::natural`).
     pub perc: Option<Arc<crate::samples::PercSet>>,

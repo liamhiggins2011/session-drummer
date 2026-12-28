@@ -3055,6 +3055,8 @@ fn cue_note_name(i: usize) -> String {
 }
 
 pub fn style(ctx: &egui::Context) {
+    // or egui swaps in its own light look when the desktop is set to light
+    ctx.set_theme(egui::Theme::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
     v.window_fill = PANEL;
@@ -3079,6 +3081,19 @@ pub fn style(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows and macOS report their own light or dark setting after the
+    /// window opens; the program is drawn for dark only.
+    #[test]
+    fn stays_dark_on_a_light_desktop() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let light = egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() };
+        let _ = ctx.run(light, |ctx| {
+            assert!(ctx.style().visuals.dark_mode);
+            assert_eq!(ctx.style().visuals.panel_fill, BG);
+        });
+    }
 
     #[test]
     fn cue_note_names() {
