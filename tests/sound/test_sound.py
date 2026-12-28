@@ -112,6 +112,14 @@ def test_recorded_percussion_replaces_the_synth(kind):
     assert abs(rms_db(old) - rms_db(new)) < 4
 
 
+def test_untouched_projects_from_before_natural_playing_sound_as_they_did():
+    """A drummer nobody changed saves no song, only the version it was saved with."""
+    old, older, new = (play(None, 10, version=v) for v in ("0.10.0", "0.9.0", "0.11.0"))
+    assert rms_db(old[MIX]) > -40
+    assert np.array_equal(old, older)
+    assert not np.array_equal(old, new)
+
+
 # ---- has the sound changed? ----
 
 REFERENCE_SONGS = {

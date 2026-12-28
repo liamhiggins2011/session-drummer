@@ -35,12 +35,12 @@ def _juce64(data):
     return f"{len(data)}." + "".join(_ABC[(bits >> (6 * i)) & 63] for i in range(n))
 
 
-def _state(song):
+def _state(song, version):
     params = {k: {"f32": 1.0} for k in ["out", "kick", "snare", "toms", "hats", "cymbals", "perc"]}
     state = {
-        "version": "test",
+        "version": version,
         "params": params,
-        "fields": {"editor-state": '{"size":[1320,840]}', "song": json.dumps(json.dumps(song))},
+        "fields": {"editor-state": '{"size":[1320,840]}', "song": json.dumps(json.dumps(song) if song else "")},
     }
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?> <VST3PluginState><IComponent>'
@@ -94,13 +94,17 @@ def _settle():
         quiet = quiet + 1 if time.process_time() - before < 0.01 else 0
 
 
-def play(song, seconds, bpm=100.0, sr=48000, block=512):
-    """The song's first `seconds`, as (14, samples): the mix, then a pair per stem."""
+def play(song, seconds, bpm=100.0, sr=48000, block=512, version="0.11.0"):
+    """The song's first `seconds`, as (14, samples): the mix, then a pair per stem.
+
+    `song` None: a project where the drummer was added and never touched.
+    `version`: the Session Drummer that saved it.
+    """
     engine = dawdreamer.RenderEngine(sr, block)
     engine.set_bpm(float(bpm))
     plug = engine.make_plugin_processor("drummer", str(PLUGIN))
     with tempfile.NamedTemporaryFile(suffix=".state") as f:
-        f.write(_state(song))
+        f.write(_state(song, version))
         f.flush()
         plug.load_state(f.name)
     engine.load_graph([(plug, [])])

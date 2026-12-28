@@ -770,6 +770,13 @@ impl App {
         self.sections.first().is_none_or(|s| s.perf.natural)
     }
 
+    /// Turn "Natural playing" on or off for the whole song.
+    pub fn set_natural(&mut self, on: bool) {
+        for s in self.sections.iter_mut().filter(|s| s.perf.natural != on) {
+            s.perf.natural = on;
+        }
+    }
+
     /// The song laid out from what was heard; the "Natural playing" switch stays as it was.
     fn listened_sections(&self, h: &listen::Heard) -> Vec<Section> {
         let mut sections = listen::to_sections(h, self.st());
@@ -1574,9 +1581,7 @@ impl App {
                 );
             });
         });
-        for s in self.sections.iter_mut().filter(|s| s.perf.natural != natural) {
-            s.perf.natural = natural;
-        }
+        self.set_natural(natural);
         ui.add_space(12.0);
         // pattern view: the bar under the playhead (Follow), or any bar you step to
         let (a, b) = section_range(&self.sections, sel);
