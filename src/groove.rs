@@ -2654,6 +2654,39 @@ mod tests {
         }
     }
 
+    /// Songs saved before 0.11 have no "natural" setting, and must keep
+    /// playing exactly what they always played, note for note.
+    #[test]
+    fn old_songs_play_exactly_as_before() {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |x: u32| h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        for st in STYLES {
+            for m in Meter::ALL {
+                for (cx, loud, fills, var) in [(0.2, 0.3, 0.3, 0.2), (0.5, 0.6, 0.6, 0.5), (0.95, 0.95, 0.95, 1.0)] {
+                    let secs = song(st, m, |p| {
+                        (p.complexity, p.loudness, p.fills, p.variation) = (cx, loud, fills, var);
+                        p.perc.on = true;
+                    });
+                    // as an old file: the setting isn't there
+                    let secs: Vec<Section> = secs
+                        .iter()
+                        .map(|s| {
+                            let mut j = serde_json::to_value(s).unwrap();
+                            j["perf"].as_object_mut().unwrap().remove("natural");
+                            serde_json::from_value(j).unwrap()
+                        })
+                        .collect();
+                    for e in render_song_at(st, &secs, st.tempo) {
+                        eat(e.tick);
+                        eat(e.piece.idx() as u32);
+                        eat(e.vel as u32);
+                    }
+                }
+            }
+        }
+        assert_eq!(h, 0xd64f_3dd0_397d_625c, "{h:#x}");
+    }
+
     /// Same settings give the same performance (DAW projects reload identically).
     #[test]
     fn deterministic() {
