@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0 — 2026-12-28
+
+### New
+- **Natural playing.** Every drummer now accents, ghosts and varies the groove
+  by amounts measured from 359 performances by real drummers: hi-hats have
+  strong and light strokes, ghost notes sit well under the backbeat, and each
+  section keeps its groove while small changes come and go over 4 and 8 bars.
+- **Recorded clap, tambourine, shaker and congas** (public domain, from VCSL)
+  replace the synthesized ones, also with a sample folder that lacks them.
+- Songs made before 0.11 open with "Natural playing" off and sound exactly as
+  they did. The switch is under Details and covers the whole song.
+
 ## 0.10.0 — 2026-12-27
 
 ### New

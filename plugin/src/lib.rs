@@ -401,6 +401,10 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
         self.params.clone()
     }
 
+    fn filter_state(state: &mut PluginState) {
+        mark_untouched(state);
+    }
+
     fn task_executor(&mut self) -> TaskExecutor<Self> {
         let (capture, app, params, shared) = (self.capture.clone(), self.app.clone(), self.params.clone(), self.shared.clone());
         Box::new(move |task| match task {
@@ -499,7 +503,9 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
         let song = self.params.song.lock().unwrap().clone();
         if let Some(app) = guard.as_mut() {
             if !song.is_empty() && song != self.restored {
-                if let Ok(saved) = serde_json::from_str::<ui::Saved>(&song) {
+                if song == UNTOUCHED_BEFORE_NATURAL {
+                    app.set_natural(false);
+                } else if let Ok(saved) = serde_json::from_str::<ui::Saved>(&song) {
                     app.restore(&saved);
                 }
                 self.restored = song;
@@ -668,6 +674,22 @@ pub enum HostTask {
     SetTempo(f32),
     /// Learn the song from what the Listen input heard.
     Learn,
+}
+
+/// Stands in for the song of a project where the drummer was never touched
+/// and that was saved before 0.11 (see `mark_untouched`).
+const UNTOUCHED_BEFORE_NATURAL: &str = "untouched before 0.11";
+
+/// A drummer nobody changed saves no song and opens with the starting one.
+/// New songs start with "Natural playing" on, so in a project from before
+/// 0.11 that would change how it sounds: mark it, to open with it off.
+fn mark_untouched(state: &mut PluginState) {
+    let mut v = state.version.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+    let before = (v.next().unwrap_or(0), v.next().unwrap_or(0)) < (0, 11);
+    if let Some(song) = state.fields.get_mut("song")
+        && before && song == "\"\"" {
+            *song = format!("\"{UNTOUCHED_BEFORE_NATURAL}\"");
+        }
 }
 
 /// Keep the song saved in the DAW project in step with the window.

@@ -232,6 +232,11 @@ pub struct Perf {
     /// Logic's "Follow Rhythm Of".
     #[serde(default)]
     pub follow_rhythm: bool,
+    /// Play like measured real drummers (`natural.rs`), with recorded
+    /// percussion. One switch for the whole song; absent (off) in songs from
+    /// before 0.11, which keep playing exactly as they did.
+    #[serde(default)]
+    pub natural: bool,
 }
 
 impl Perf {
@@ -260,6 +265,7 @@ impl Perf {
             fill_complexity: 0.5,
             swing16: None,
             follow_rhythm: false,
+            natural: true,
         }
     }
 }
@@ -2148,6 +2154,8 @@ fn china_style(style: &Style) -> bool {
 /// Which hand a piece needs (None = a foot, or an overdubbed percussion part).
 #[path = "pocket.rs"]
 mod pocket;
+#[path = "natural.rs"]
+mod natural;
 
 fn pocket_for(genre: &str) -> &'static pocket::Pocket {
     pocket::POCKETS.iter().find(|p| p.genre == genre).unwrap_or(&pocket::POCKETS[0])
@@ -2365,7 +2373,13 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                     }
                     b.hit(0, Piece::Snare, 110.0 * loud_scale);
                 } else {
-                    groove_bar(style, perf, meter, &mut rng, bar, fill_from, follow, &mut b);
+                    if perf.natural {
+                        let mut phrase = natural::phrase_rng(sec.seed, bar);
+                        groove_bar(style, perf, meter, &mut phrase, bar, fill_from, follow, &mut b);
+                        natural::vary_bar(style, perf, meter, sec.seed, bar, fill_from, follow.is_some(), b.out);
+                    } else {
+                        groove_bar(style, perf, meter, &mut rng, bar, fill_from, follow, &mut b);
+                    }
                     if fill_from < n {
                         fill_bar(style, perf, meter, &mut rng, fill_from, if last { trend } else { 0.0 }, &mut b);
                     }
@@ -2448,6 +2462,12 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                     // (Groove MIDI Dataset): lighter "e"s and "a"s, a lean on 1 and 3
                     let g = pg.unwrap_or(2);
                     v *= 1.0 + (pk.vel[g][pos] - 1.0) * (0.85 * dynr).min(1.2);
+                    if perf.natural {
+                        v *= natural::hand_accent(perf, meter, who, bar, s as usize);
+                    }
+                }
+                if perf.natural && piece == Piece::Snare && off == 0.0 && vel < 60.0 {
+                    v *= natural::GHOST;
                 }
                 if piece == Piece::Kick && !(s as usize).is_multiple_of(g) {
                     // syncopated kicks are lighter than the ones on the beat
@@ -2652,6 +2672,39 @@ mod tests {
                 assert!(clip.iter().any(|e| e.tick < a + STEP / 2), "{} section {i}: no downbeat", st.drummer);
             }
         }
+    }
+
+    /// Songs saved before 0.11 have no "natural" setting, and must keep
+    /// playing exactly what they always played, note for note.
+    #[test]
+    fn old_songs_play_exactly_as_before() {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |x: u32| h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        for st in STYLES {
+            for m in Meter::ALL {
+                for (cx, loud, fills, var) in [(0.2, 0.3, 0.3, 0.2), (0.5, 0.6, 0.6, 0.5), (0.95, 0.95, 0.95, 1.0)] {
+                    let secs = song(st, m, |p| {
+                        (p.complexity, p.loudness, p.fills, p.variation) = (cx, loud, fills, var);
+                        p.perc.on = true;
+                    });
+                    // as an old file: the setting isn't there
+                    let secs: Vec<Section> = secs
+                        .iter()
+                        .map(|s| {
+                            let mut j = serde_json::to_value(s).unwrap();
+                            j["perf"].as_object_mut().unwrap().remove("natural");
+                            serde_json::from_value(j).unwrap()
+                        })
+                        .collect();
+                    for e in render_song_at(st, &secs, st.tempo) {
+                        eat(e.tick);
+                        eat(e.piece.idx() as u32);
+                        eat(e.vel as u32);
+                    }
+                }
+            }
+        }
+        assert_eq!(h, 0xd64f_3dd0_397d_625c, "{h:#x}");
     }
 
     /// Same settings give the same performance (DAW projects reload identically).

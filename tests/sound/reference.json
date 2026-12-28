@@ -28,5 +28,15 @@
     "low-mid": -32.51,
     "high-mid": -34.28,
     "high": -35.49
+  },
+  "natural verse": {
+    "kick": -28.22,
+    "snare": -34.67,
+    "hats": -35.68,
+    "perc": -41.93,
+    "low": -24.84,
+    "low-mid": -31.81,
+    "high-mid": -39.57,
+    "high": -37.24
   }
 }

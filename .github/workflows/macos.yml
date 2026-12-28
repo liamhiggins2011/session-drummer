@@ -6,7 +6,7 @@ on:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -79,3 +79,11 @@ jobs:
           name: auval-logs
           path: auval-*.txt
           if-no-files-found: ignore
+      # after the upload, so the package can be looked at if a sound test fails
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Sound tests (plays the VST3 in DawDreamer)
+        run: |
+          pip install -q -r tests/sound/requirements.txt
+          python -m pytest -n 2 tests/sound

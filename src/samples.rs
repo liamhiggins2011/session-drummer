@@ -598,6 +598,97 @@ pub fn builtin_closed_hat() -> Arc<Vec<Layer>> {
     .clone()
 }
 
+/// Recorded clap, tambourine, shaker and congas (CC0, `tools/make-perc.py`).
+/// Kept apart from the built-in kit so they also fill the gaps in a sample
+/// folder of your own, and so songs from before 0.11 can go without them.
+pub struct PercSet {
+    pieces: Vec<(Piece, Vec<Layer>)>,
+}
+
+impl PercSet {
+    pub fn get(&self, piece: Piece) -> &[Layer] {
+        self.pieces.iter().find(|p| p.0 == piece).map_or(&[], |p| &p.1)
+    }
+}
+
+/// Decoded once and shared, like `builtin()`. Call it off the audio thread.
+pub fn builtin_perc() -> Arc<PercSet> {
+    static PERC: OnceLock<Arc<PercSet>> = OnceLock::new();
+    PERC.get_or_init(|| {
+        let layer = |level: f32, files: &[&'static [u8]]| Layer {
+            level,
+            trim: 1.0,
+            takes: files.iter().filter_map(|b| Src::Mem("perc", b).decode(2.0)).map(|r| Arc::new(finish(r, 1.0))).collect(),
+        };
+        let mut pieces = vec![
+            (Piece::Clap, vec![
+            layer(0.78, &[
+                include_bytes!("../assets/perc/clap_F_1.flac"),
+                include_bytes!("../assets/perc/clap_F_2.flac"),
+                include_bytes!("../assets/perc/clap_F_3.flac"),
+                include_bytes!("../assets/perc/clap_F_4.flac"),
+                include_bytes!("../assets/perc/clap_F_5.flac"),
+                include_bytes!("../assets/perc/clap_F_6.flac"),
+            ]),
+            ]),
+            (Piece::Tambourine, vec![
+            layer(0.78, &[
+                include_bytes!("../assets/perc/tambourine_F_1.flac"),
+                include_bytes!("../assets/perc/tambourine_F_2.flac"),
+                include_bytes!("../assets/perc/tambourine_F_3.flac"),
+                include_bytes!("../assets/perc/tambourine_F_4.flac"),
+                include_bytes!("../assets/perc/tambourine_F_5.flac"),
+                include_bytes!("../assets/perc/tambourine_F_6.flac"),
+                include_bytes!("../assets/perc/tambourine_F_7.flac"),
+                include_bytes!("../assets/perc/tambourine_F_8.flac"),
+            ]),
+            ]),
+            (Piece::Shaker, vec![
+            layer(0.78, &[
+                include_bytes!("../assets/perc/shaker_F_1.flac"),
+                include_bytes!("../assets/perc/shaker_F_2.flac"),
+                include_bytes!("../assets/perc/shaker_F_3.flac"),
+                include_bytes!("../assets/perc/shaker_F_4.flac"),
+            ]),
+            ]),
+            (Piece::CongaHi, vec![
+            layer(0.35, &[
+                include_bytes!("../assets/perc/conga_hi_P_1.flac"),
+                include_bytes!("../assets/perc/conga_hi_P_2.flac"),
+            ]),
+            layer(0.78, &[
+                include_bytes!("../assets/perc/conga_hi_F_1.flac"),
+                include_bytes!("../assets/perc/conga_hi_F_2.flac"),
+            ]),
+            ]),
+            (Piece::CongaLo, vec![
+            layer(0.35, &[
+                include_bytes!("../assets/perc/conga_lo_P_1.flac"),
+                include_bytes!("../assets/perc/conga_lo_P_2.flac"),
+            ]),
+            layer(0.78, &[
+                include_bytes!("../assets/perc/conga_lo_F_1.flac"),
+                include_bytes!("../assets/perc/conga_lo_F_2.flac"),
+            ]),
+            ]),
+        ];
+        for (piece, layers) in &mut pieces {
+            balance(layers);
+            // sit in the mix where the synthesized sound did
+            let level = match piece {
+                Piece::Clap => 2.4,
+                Piece::Tambourine => 0.86,
+                Piece::Shaker => 2.1,
+                Piece::CongaHi => 1.05,
+                _ => 1.2,
+            };
+            layers.iter_mut().for_each(|l| l.trim *= level);
+        }
+        Arc::new(PercSet { pieces })
+    })
+    .clone()
+}
+
 /// One WAV/FLAC file used as a single-sample closed hi-hat.
 pub fn load_one_shot(path: &Path) -> Result<Arc<Vec<Layer>>, String> {
     let s = decode(path, 4.0).ok_or("not an audio file this can read (WAV, FLAC, AIFF, OGG, MP3)")?;

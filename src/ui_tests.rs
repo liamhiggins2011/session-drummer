@@ -173,6 +173,40 @@ fn copied_settings_paste_onto_another_section() {
     assert_eq!((pasted.complexity, pasted.loudness), (copied.complexity, copied.loudness));
 }
 
+const NATURAL: &str = "Natural playing (whole song)";
+
+/// One switch for the whole song, and one step to undo.
+#[test]
+fn natural_playing_is_one_switch_for_the_song() {
+    let mut w = Window::open(BASE_SIZE);
+    let is = |w: &Window, on: bool| w.app().sections.iter().all(|s| s.perf.natural == on) && w.shared.lock().unwrap().natural == on;
+    assert!(is(&w, true), "new songs have it on");
+    w.click("Copy settings");
+    w.click(NATURAL);
+    assert!(is(&w, false));
+    w.click("Undo");
+    assert!(is(&w, true));
+    w.click("Redo");
+    w.click("Paste settings");
+    w.click("+ Add section");
+    assert!(is(&w, false), "pasting or adding a section doesn't change it");
+}
+
+/// Songs saved before 0.11 don't have the setting: they open and save with it
+/// off.
+#[test]
+fn old_songs_open_with_natural_playing_off() {
+    let mut w = Window::open(BASE_SIZE);
+    let mut old = serde_json::to_value(w.app().save()).unwrap();
+    for s in old["sections"].as_array_mut().unwrap() {
+        s["perf"].as_object_mut().unwrap().remove("natural");
+    }
+    w.h.state_mut().restore(&serde_json::from_value(old).unwrap());
+    w.h.run_steps(3);
+    assert!(!w.shared.lock().unwrap().natural);
+    assert!(w.app().save().sections.iter().all(|s| !s.perf.natural));
+}
+
 #[test]
 fn section_buttons_change_the_section() {
     let mut w = Window::open(BASE_SIZE);
