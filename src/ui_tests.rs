@@ -303,13 +303,34 @@ fn every_drummer_opens() {
     }
 }
 
+/// The first screen has the few things a new user needs, they work, and the
+/// rest is one click away without losing anything.
+#[test]
+fn simple_screen_has_the_steps_and_leads_to_the_rest() {
+    let mut w = Window::open(MIN_SIZE);
+    let all = w.pressable().len();
+    w.click("Simple");
+    let few = w.pressable().len();
+    assert!(few * 3 < all * 2, "{few} of {all} controls are still there");
+    assert!(w.h.query_by_label("Ghost notes").is_none());
+    let (drummer, seed) = (w.app().save().drummer, w.app().sections[1].seed);
+    w.click("Jazz");
+    w.click("🎲  Play it differently");
+    assert_ne!(w.app().sections[1].seed, seed);
+    w.click("Loud Chorus");
+    let song = w.app().sections.clone();
+    w.click("More controls…");
+    assert!(w.h.query_by_label("Ghost notes").is_some());
+    assert!(w.app().sections == song && w.app().save().drummer == drummer);
+}
+
 /// Press everything, twice round, in each view. Nothing may crash.
 #[test]
 fn every_button_can_be_pressed() {
     // these open a system file window, or go online
-    let skip = |l: &str| l.contains("MIDI…") || ["Listen to a song…", "Choose sample folder…", "Auto-map from kit file…", "Describe the sound…"].contains(&l);
+    let skip = |l: &str| l.contains("MIDI…") || ["Listen to a song…", "Choose sample folder…", "Auto-map from kit file…", "Describe the sound…", "Choose a song…", "Simple", "All controls", "More controls…"].contains(&l);
     let mut pressed = std::collections::BTreeSet::new();
-    for view in ["Kit", "Mixer", "Find by pattern…", "Drum map: General MIDI"] {
+    for view in ["Kit", "Mixer", "Find by pattern…", "Drum map: General MIDI", "Simple"] {
         let mut w = Window::open(BASE_SIZE);
         w.click(view);
         for _ in 0..2 {
@@ -332,7 +353,7 @@ fn every_button_can_be_pressed() {
 #[test]
 fn buttons_fit_across_the_window() {
     for size in [BASE_SIZE, MIN_SIZE] {
-        for view in ["Kit", "Mixer"] {
+        for view in ["Kit", "Mixer", "Simple"] {
             let mut w = Window::open(size);
             w.click(view);
             for n in w.h.get_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::ComboBox | Role::Slider)) {
@@ -355,6 +376,8 @@ fn pictures_of_the_window_match() {
         ("find-by-pattern", BASE_SIZE, "Find by pattern…"),
         ("drum-map", BASE_SIZE, "Drum map: General MIDI"),
         ("preset-library", MIN_SIZE, "More presets…"),
+        ("simple", BASE_SIZE, "Simple"),
+        ("simple-smallest", MIN_SIZE, "Simple"),
     ] {
         let mut w = Window::open(size);
         w.click(view);

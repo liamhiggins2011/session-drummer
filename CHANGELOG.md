@@ -16,6 +16,9 @@
 - **A kick a drummer would play.** To a heard song each drummer plays 1 and 3
   and the pickups from their own beat, and moves only where the song is plain
   about it. Copying every bass note put kicks where nobody would play them.
+- **A simple first screen.** Three steps: listen to a song, pick a drummer, make
+  it yours. "All controls" at the top opens everything else, as before, and the
+  app remembers which you use.
 - **A new drum kit, the Studio Kit.** Recorded with close and room microphones
   (from DRSKit by the DrumGizmo team), and set up differently for each of the 28
   drummers: tuning, damping and how much room. Songs made before 0.12 open with
