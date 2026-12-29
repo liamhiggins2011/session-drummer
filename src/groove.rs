@@ -1297,6 +1297,11 @@ pub struct Section {
     /// bit s = step s. Used when `Perf::follow_rhythm` is on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follow: Vec<u32>,
+    /// For each heard bar, the steps where the song clearly wants a kick and
+    /// the steps it clearly leaves empty (bit s = step s). When there, the
+    /// kick is `beats::with_song` instead of `follow`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nudge: Vec<[u16; 2]>,
     /// Bars (0-based, within the section) where the heard song ends a
     /// phrase; the drummer's mid-section fills go there instead of every 4.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2374,6 +2379,12 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
             // phrases end every 4 bars, or where the heard song ends them
             let phrase_end = if sec.phrase_ends.is_empty() { (bar + 1) % 4 == 0 } else { sec.phrase_ends.contains(&bar) };
             let follow = (perf.follow_rhythm && !sec.follow.is_empty()).then(|| sec.follow[bar as usize % sec.follow.len()]).filter(|&m| m != 0);
+            let follow = if perf.follow_rhythm && meter == Meter::Four && !sec.nudge.is_empty() {
+                let level = vary(perf.kick_snare.var, perf.complexity);
+                Some(beats::with_song(style, level, bar as usize % 2, sec.nudge[bar as usize % sec.nudge.len()]))
+            } else {
+                follow
+            };
             // fill decision
             let mut fill_from = n;
             if last && perf.fills > 0.12 {
@@ -2647,7 +2658,7 @@ mod tests {
                 if i == 4 {
                     perf.ending = Ending::Stop;
                 }
-                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
+                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new(), follow: Vec::new(), nudge: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
             })
             .collect()
     }

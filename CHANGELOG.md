@@ -9,6 +9,13 @@
   sections and overall loudness came from the song; the beat itself was the
   same for any song unless "Follow rhythm" was ticked. That box is now
   "Play to the song" and starts ticked.
+- **Hears songs that have no drums yet.** The tempo comes from the whole song at
+  once, beat 1 from where the chords and bass notes change, and the drums land
+  where a strum starts, not where it's loudest. Against the real drummers of
+  five songs with their drums taken out, about twice as many snares land right.
+- **A kick a drummer would play.** To a heard song each drummer plays 1 and 3
+  and the pickups from their own beat, and moves only where the song is plain
+  about it. Copying every bass note put kicks where nobody would play them.
 - **Play your own electronic drum kit** (standalone app). Plug it in and its
   pads play Session Drummer's drums, with or without a song running. "My kit"
   at the bottom of the window picks another one or turns it off.

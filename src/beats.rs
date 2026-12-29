@@ -67,6 +67,25 @@ pub fn bar(style: &super::Style, ki: usize, kv: usize, half: usize) -> (String, 
     (kick, snare)
 }
 
+/// Where rock, punk, pop and country drummers most often add a kick to the ones
+/// on 1 and 3 (Groove MIDI Dataset: each in about 15 to 30% of bars): the "a" of 1, the
+/// "and" of 2, 3 and 4, the "a" of 3, and the backbeats of a four-on-the-floor.
+const PICKUPS: u32 = 1 << 3 | 1 << 6 | 1 << 10 | 1 << 11 | 1 << 14 | 1 << 4 | 1 << 12;
+
+/// The kick for one bar of a heard song (bit s = step s). A mix full of
+/// guitars and bass says little about where a drummer would put the kick:
+/// scored against the real drummers of five songs, copying its bass and
+/// accents did worse than simply playing 1, 3 and the "and" of 3. So this
+/// plays what drummers play, with the pickups from this drummer's own beat,
+/// and gives way where the song is plain about it (`nudge`: [wants, leaves]).
+pub fn with_song(style: &super::Style, level: usize, half: usize, nudge: [u16; 2]) -> u32 {
+    let own = |half| bar(style, level, level, half).0.bytes().enumerate().filter(|(_, c)| *c != b'.').map(|(s, _)| 1u32 << s).sum::<u32>();
+    // a one-drop has no kick on 1, and shouldn't get one
+    let one = (own(0) | own(1)) & 1;
+    let habit = one | 1 << 8 | own(half) & PICKUPS;
+    (habit | nudge[0] as u32) & !(nudge[1] as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::*;
@@ -91,7 +110,7 @@ mod tests {
             let mut perf = Perf::for_style(st);
             apply_preset(&mut perf, &st.presets[i]);
             perf.hats_fills = new;
-            let s = Section { name: "Verse".into(), bars: 8, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() };
+            let s = Section { name: "Verse".into(), bars: 8, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), nudge: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() };
             for e in render_song(st, &[s]) {
                 let step = ((e.tick + 60) / 120) as usize;
                 let lane = match e.piece {
@@ -128,5 +147,17 @@ mod tests {
         println!("alike: before {:.2}, now {:.2}; closest {:.2?}", old[old.len() / 2].0, new[new.len() / 2].0, &new[..14]);
         assert!(new[new.len() / 2].0 < 0.75, "median {}", new[new.len() / 2].0);
         assert!(new[0].0 < 0.96, "{:?}", new[0]);
+    }
+
+    /// To a heard song everyone plays 1 and 3 and their own pickups, and does
+    /// what the song is plain about.
+    #[test]
+    fn plays_a_heard_song_like_a_drummer() {
+        let st = |n: &str| STYLES.iter().find(|s| s.drummer == n).unwrap();
+        assert_eq!(with_song(st("Mason"), 1, 0, [0, 0]), 1 | 1 << 8 | 1 << 10);
+        assert_eq!(with_song(st("Mason"), 1, 0, [1 << 7, 1 << 8 | 1 << 10]), 1 | 1 << 7);
+        assert_eq!(with_song(st("Kofi"), 0, 0, [0, 0]) & 1, 0, "a one-drop stays a one-drop");
+        let parts: std::collections::HashSet<_> = STYLES.iter().map(|s| (with_song(s, 1, 0, [0, 0]), with_song(s, 1, 1, [0, 0]))).collect();
+        assert!(parts.len() >= 14, "{} different beats", parts.len());
     }
 }

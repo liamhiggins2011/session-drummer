@@ -268,7 +268,7 @@ pub fn default_song(style: &Style) -> Vec<Section> {
         perf.fills = fills;
         perf.cymbals.var = cym.max(perf.cymbals.var);
         f(&mut perf);
-        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
+        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), nudge: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
     };
     vec![
         mk("Intro", 4, 0.3, 0.4, 0.3, 0, 11, &|_| {}),
@@ -672,6 +672,7 @@ impl App {
         self.heard = None;
         for s in self.sections.iter_mut() {
             s.follow.clear();
+            s.nudge.clear();
             s.phrase_ends.clear();
             s.level.clear();
             s.rests.clear();

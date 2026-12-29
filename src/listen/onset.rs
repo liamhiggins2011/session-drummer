@@ -18,19 +18,28 @@ pub const HOP: usize = 512;
 /// Frames per second.
 pub const FPS: f32 = SR / HOP as f32;
 pub const NMEL: usize = 20;
+pub const NBASS: usize = 20;
+const BASS_LO: usize = 4;
 /// Upper edge of the bass band used for the kick-following onsets.
 const BASS_HZ: f32 = 150.0;
+const MID_HZ: f32 = 2000.0;
 
 pub struct Frames {
     /// Onset strength, full range and bass band (one value per frame).
     pub flux: Vec<f32>,
     pub flux_low: Vec<f32>,
+    /// The same between the bass band and MID_HZ, and above it.
+    pub flux_mid: Vec<f32>,
+    pub flux_high: Vec<f32>,
     /// RMS of each frame's samples.
     pub rms: Vec<f32>,
     /// Log energy in NMEL mel-spaced bands, 30 Hz to 8 kHz.
     pub mel: Vec<[f32; NMEL]>,
     /// Energy per pitch class (C = 0), not normalised.
     pub chroma: Vec<[f32; 12]>,
+    /// Magnitudes of the bins from BASS_LO up (about 40 to 250 Hz): which
+    /// bass note is held.
+    pub bass: Vec<[f32; NBASS]>,
 }
 
 impl Frames {
@@ -122,8 +131,9 @@ pub fn frames(x: &[f32]) -> Frames {
         })
         .collect();
     let low_top = ((BASS_HZ / bin_hz).ceil() as usize).max(2);
+    let mid_top = (MID_HZ / bin_hz) as usize;
 
-    let mut out = Frames { flux: Vec::with_capacity(n), flux_low: Vec::with_capacity(n), rms: Vec::with_capacity(n), mel: Vec::with_capacity(n), chroma: Vec::with_capacity(n) };
+    let mut out = Frames { flux: Vec::with_capacity(n), flux_low: Vec::with_capacity(n), flux_mid: Vec::with_capacity(n), flux_high: Vec::with_capacity(n), rms: Vec::with_capacity(n), mel: Vec::with_capacity(n), chroma: Vec::with_capacity(n), bass: Vec::with_capacity(n) };
     let mut prev = vec![0.0f32; nbins];
     let mut cur = vec![0.0f32; nbins];
     for t in 0..n {
@@ -140,7 +150,7 @@ pub fn frames(x: &[f32]) -> Frames {
             cur[k] = c.norm();
         }
         // log compression (Klapuri-style) before the difference
-        let (mut fl, mut fll) = (0.0, 0.0);
+        let (mut fl, mut fll, mut flm) = (0.0, 0.0, 0.0);
         for k in 1..nbins {
             let l = (1.0 + 100.0 * cur[k]).ln();
             let d = l - prev[k];
@@ -148,6 +158,8 @@ pub fn frames(x: &[f32]) -> Frames {
                 fl += d;
                 if k <= low_top {
                     fll += d;
+                } else if k <= mid_top {
+                    flm += d;
                 }
             }
             prev[k] = l;
@@ -155,9 +167,12 @@ pub fn frames(x: &[f32]) -> Frames {
         if t == 0 {
             fl = 0.0;
             fll = 0.0;
+            flm = 0.0;
         }
         out.flux.push(fl);
         out.flux_low.push(fll);
+        out.flux_mid.push(flm);
+        out.flux_high.push(fl - fll - flm);
         let mut mel = [0.0; NMEL];
         for (m, f) in filters.iter().enumerate() {
             let s: f32 = f.iter().map(|&(k, w)| w * cur[k] * cur[k]).sum();
@@ -171,6 +186,7 @@ pub fn frames(x: &[f32]) -> Frames {
             }
         }
         out.chroma.push(ch);
+        out.bass.push(std::array::from_fn(|i| cur[BASS_LO + i]));
     }
     out
 }
@@ -197,6 +213,14 @@ pub fn envelope(flux: &[f32]) -> Vec<f32> {
         }
     }
     out
+}
+
+/// Onset strength for finding a song's click: bass, middle and treble count
+/// the same, so a quiet bass line is heard under loud guitars, and no single
+/// loud hit decides.
+pub fn pulse(fr: &Frames) -> Vec<f32> {
+    let bands = [&fr.flux, &fr.flux_low, &fr.flux_mid, &fr.flux_high].map(|f| envelope(f));
+    (0..fr.len()).map(|t| bands.iter().map(|b| b[t].min(4.0)).sum()).collect()
 }
 
 /// Peak-picked onsets: (frame, strength). A frame is an onset if it is the

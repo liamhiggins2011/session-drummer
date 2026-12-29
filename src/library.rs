@@ -319,7 +319,7 @@ mod tests {
     fn play(st: &Style, pr: &Preset) -> Vec<Ev> {
         let mut perf = Perf::for_style(st);
         pr.apply(&mut perf, st);
-        let s = |seed| Section { name: "Verse".into(), bars: 8, perf: perf.clone(), seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() };
+        let s = |seed| Section { name: "Verse".into(), bars: 8, perf: perf.clone(), seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), nudge: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() };
         render_song(st, &[s(7)])
     }
 

@@ -25,6 +25,10 @@ const PEAKS: usize = 1600;
 const KICK_BASS: f32 = 0.65;
 const KICK_REL: f32 = 0.45;
 const KICK_MAX: usize = 5;
+/// How far a step must stand out from its bar for the song to insist on a
+/// kick there, and how little (of the strongest step) leaves it empty.
+const NUDGE_ON: f32 = 0.4;
+const NUDGE_OFF: f32 = 0.4;
 /// A beat this far below its section (dB) is a stop.
 const REST_DB: f32 = 20.0;
 
@@ -47,6 +51,9 @@ pub struct Heard {
     /// The kick this song asks for, per heard bar (from its bass and accents):
     /// bit s = step s of the bar.
     pub follow: Vec<u32>,
+    /// `Section::nudge` per heard bar; empty when the bars aren't in 4/4.
+    #[serde(default)]
+    pub nudge: Vec<[u16; 2]>,
     /// How much louder or softer each bar is than its section (dB).
     #[serde(default)]
     pub level: Vec<f32>,
@@ -145,16 +152,17 @@ pub fn analyse_mono(x: &[f32], tempo: Option<f32>) -> Result<Heard, String> {
     let fr = onset::frames(x);
     let env = onset::envelope(&fr.flux);
     let low = onset::envelope(&fr.flux_low);
-    let b = beat::beats(&env, &fr.rms, tempo.map(|t| 60.0 * FPS / t.clamp(30.0, 300.0)));
+    let b = beat::beats(&env, &onset::pulse(&fr), &fr.rms, tempo.map(|t| 60.0 * FPS / t.clamp(30.0, 300.0)));
     if b.frames.len() < 8 {
         return Err("Couldn't hear a steady beat in that file".into());
     }
-    let (m, ph) = beat::meter_and_downbeat(&fr, &low, &b.frames);
+    let (m, ph, late) = beat::meter_and_downbeat(&fr, &low, &b.frames);
+    let beats = if late { b.frames.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect() } else { b.frames };
     // bar lines on every m-th beat from the first downbeat; a last bar with
     // at least half its beats played is kept
-    let mut edges: Vec<f32> = b.frames.iter().skip(ph).step_by(m).copied().collect();
+    let mut edges: Vec<f32> = beats.iter().skip(ph).step_by(m).copied().collect();
     let period = 60.0 * FPS / b.tempo;
-    let left = b.frames.len() - ph - (edges.len() - 1) * m;
+    let left = beats.len() - ph - (edges.len() - 1) * m;
     if left * 2 >= m || edges.len() < 2 {
         edges.push(edges.last().unwrap() + m as f32 * period);
     }
@@ -227,7 +235,9 @@ pub fn analyse_bars(x: &[f32], fr: &onset::Frames, edges: &[f32], m: usize) -> R
     let steps = if m == 3 { Meter::Three.steps() } else { Meter::Four.steps() };
     let lows = onset::pick(&low, 0.5, 1.0);
     let (low_grid, full_grid) = (on_grid(&lows, &edges, steps), on_grid(&hits, &edges, steps));
-    let follow = kick_part(&low_grid, &full_grid, &segs, m);
+    let vote = votes(&low_grid, &full_grid);
+    let follow = kick_part(&vote, &segs, m);
+    let nudge = if steps == 16 { nudges(&vote, &segs) } else { Vec::new() };
     // the pulse: does the band move in quarters, 8ths or 16ths?
     let pulse: Vec<u8> = segs
         .iter()
@@ -298,6 +308,7 @@ pub fn analyse_bars(x: &[f32], fr: &onset::Frames, edges: &[f32], m: usize) -> R
         beats_per_bar: m as u8,
         bar_times: edges.iter().map(|&e| to_s(e)).collect(),
         follow,
+        nudge,
         level,
         rests,
         phrase_end,
@@ -345,17 +356,50 @@ fn on_grid(onsets: &[(usize, f32)], edges: &[f32], steps: usize) -> Vec<Vec<f32>
     g
 }
 
+/// How much each step of each bar asks for a kick: its bass notes and accents.
+fn votes(low: &[Vec<f32>], full: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    // no bass in the recording (a lone guitar or voice): go by the accents
+    let sum = |g: &[Vec<f32>]| g.iter().flatten().filter(|v| **v > 0.4).count() as f32 / g.len().max(1) as f32;
+    let wl = if sum(low) >= 1.0 { KICK_BASS } else { 0.3 };
+    low.iter().zip(full).map(|(l, f)| l.iter().zip(f).map(|(l, f)| wl * l + (1.0 - wl) * f).collect()).collect()
+}
+
+/// Steps where a part clearly wants a kick, and steps it clearly leaves
+/// empty, per bar: judged over its whole section, in two-bar figures.
+fn nudges(vote: &[Vec<f32>], segs: &[structure::Segment]) -> Vec<[u16; 2]> {
+    let mut out = vec![[0u16; 2]; vote.len()];
+    for s in segs {
+        let mean = |st: usize, half: Option<usize>| {
+            let v: Vec<f32> = (0..s.bars).filter(|b| half.is_none_or(|h| b % 2 == h)).map(|b| vote[s.start + b][st]).collect();
+            v.iter().sum::<f32>() / v.len().max(1) as f32
+        };
+        for half in 0..2.min(s.bars) {
+            let home: [f32; 16] = std::array::from_fn(|st| 0.5 * mean(st, None) + 0.5 * mean(st, Some(half)));
+            let avg = home.iter().sum::<f32>() / 16.0;
+            let top = home.iter().cloned().fold(0.0, f32::max);
+            let mut n = [0u16; 2];
+            for (st, &h) in home.iter().enumerate() {
+                // the backbeat is the snare's
+                if h > avg + NUDGE_ON && st != 4 && st != 12 {
+                    n[0] |= 1 << st;
+                }
+                if top > 0.5 && h < NUDGE_OFF * top {
+                    n[1] |= 1 << st;
+                }
+            }
+            (half..s.bars).step_by(2).for_each(|b| out[s.start + b] = n);
+        }
+    }
+    out
+}
+
 /// The kick a drummer would play to this part. The song's bass notes and
 /// accents vote for each step, helped by what the section keeps repeating (so
 /// one stray onset doesn't move the beat); the backbeat is left to the snare
 /// unless the band really leans on it.
-fn kick_part(low: &[Vec<f32>], full: &[Vec<f32>], segs: &[structure::Segment], m: usize) -> Vec<u32> {
-    let steps = low.first().map_or(16, |b| b.len());
-    // no bass in the recording (a lone guitar or voice): go by the accents
-    let sum = |g: &[Vec<f32>]| g.iter().flatten().filter(|v| **v > 0.4).count() as f32 / g.len().max(1) as f32;
-    let wl = if sum(low) >= 1.0 { KICK_BASS } else { 0.3 };
-    let vote: Vec<Vec<f32>> = low.iter().zip(full).map(|(l, f)| l.iter().zip(f).map(|(l, f)| wl * l + (1.0 - wl) * f).collect()).collect();
-    let mut out = vec![0u32; low.len()];
+fn kick_part(vote: &[Vec<f32>], segs: &[structure::Segment], m: usize) -> Vec<u32> {
+    let steps = vote.first().map_or(16, |b| b.len());
+    let mut out = vec![0u32; vote.len()];
     for s in segs {
         let bars = s.start..s.start + s.bars;
         let mean = |st: usize, odd: Option<usize>| {
@@ -411,6 +455,7 @@ pub fn to_sections(h: &Heard, style: &Style) -> Vec<Section> {
                 meter: h.meter(),
                 edits: Vec::new(),
                 follow: Vec::new(),
+                nudge: Vec::new(),
                 phrase_ends: Vec::new(),
                 level: Vec::new(),
                 rests: Vec::new(),
@@ -430,6 +475,7 @@ pub fn reslice(h: &Heard, sections: &mut [Section]) {
         let range = at.min(h.follow.len())..(at + n).min(h.follow.len());
         s.follow = h.follow[range.clone()].to_vec();
         let part = |v: usize| range.start.min(v)..range.end.min(v);
+        s.nudge = h.nudge[part(h.nudge.len())].to_vec();
         s.level = h.level[part(h.level.len())].to_vec();
         s.rests = h.rests[part(h.rests.len())].to_vec();
         s.phrase_ends = h.phrase_end[range].iter().enumerate().filter(|(_, e)| **e).map(|(j, _)| j as u32).collect();
@@ -559,6 +605,7 @@ mod tests {
             beats_per_bar: 4,
             bar_times: (0..=6).map(|i| i as f32).collect(),
             follow: vec![1, 2, 3, 4, 5, 6],
+            nudge: Vec::new(),
             level: Vec::new(),
             rests: Vec::new(),
             phrase_end: vec![false, true, false, false, false, false],
@@ -673,16 +720,12 @@ mod tests {
         };
         assert!(in_bar(6).len() > 6, "{} hits while the band plays", in_bar(6).len());
         assert!(in_bar(7).len() <= 1, "{} hits while the band is silent (rests {:?})", in_bar(7).len(), h.rests);
-        // the same performance without the swell, bar by bar
-        let mut flat = secs.clone();
-        flat.iter_mut().for_each(|s| s.level.clear());
-        let flat = render_song_at(st, &flat, h.tempo);
-        assert_eq!(flat.len(), evs.len());
-        let gain = |r: std::ops::Range<u32>| {
-            let hits: Vec<_> = r.flat_map(in_bar).collect();
-            let was: f32 = hits.iter().map(|e| flat.iter().find(|f| f.tick == e.tick && f.piece == e.piece).unwrap().vel as f32).sum();
-            hits.iter().map(|e| e.vel as f32).sum::<f32>() / was
+        // how hard the same beats are hit, whether the loud bars became a
+        // section of their own or swell inside one
+        let force = |r: std::ops::Range<u32>| {
+            let hits: Vec<f32> = r.flat_map(in_bar).map(|e| e.vel as f32).collect();
+            hits.iter().sum::<f32>() / hits.len() as f32
         };
-        assert!(gain(11..13) > gain(1..5) * 1.06, "louder bars x{:.2}, others x{:.2}", gain(11..13), gain(1..5));
+        assert!(force(11..13) > force(1..5) * 1.06, "louder bars {:.0}, others {:.0}", force(11..13), force(1..5));
     }
 }
