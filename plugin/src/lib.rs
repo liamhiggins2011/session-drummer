@@ -169,8 +169,30 @@ struct SessionDrummer<const KIND: u8> {
     listen_was_playing: bool,
 }
 
+/// Keep the plug-in's code in memory once it has been used. Our threads (loading a kit,
+/// MIDI out) and nih_plug's hidden message window can outlive the last instance, and Windows
+/// unloads a DLL under them: the host then crashes in code that is gone.
+#[cfg(windows)]
+fn stay_loaded() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags: u32, address: *const std::ffi::c_void, module: *mut *mut std::ffi::c_void) -> i32;
+    }
+    const PIN: u32 = 1;
+    const FROM_ADDRESS: u32 = 4;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut module = std::ptr::null_mut();
+        // SAFETY: the address is a function in this DLL, and `module` outlives the call
+        let ok = unsafe { GetModuleHandleExW(PIN | FROM_ADDRESS, stay_loaded as *const std::ffi::c_void, &mut module) };
+        debug_assert_ne!(ok, 0);
+    });
+}
+
 impl<const KIND: u8> Default for SessionDrummer<KIND> {
     fn default() -> Self {
+        #[cfg(windows)]
+        stay_loaded();
         Self {
             params: Arc::new(DrummerParams::new()),
             shared: Arc::new(Mutex::new(Shared::new())),
