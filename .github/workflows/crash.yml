@@ -1,0 +1,52 @@
+name: Windows crash check (temporary)
+on: push
+jobs:
+  crash:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CARGO_PROFILE_RELEASE_DEBUG: 1
+      CARGO_PROFILE_RELEASE_STRIP: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - name: Tools and comparison plug-ins
+        run: |
+          T=/c/Windows/System32/tar.exe; mkdir -p c/old c/dexed
+          curl -sSLo pv.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip; $T -xf pv.zip
+          gh release download v0.11.0 -p '*windows*' -O old.zip; $T -xf old.zip -C c/old
+          gh release download -R asb2m10/dexed -p '*win*.zip' -D dl || true
+          for z in dl/*.zip; do $T -xf "$z" -C c/dexed || true; done
+          find c -iname '*.vst3'; ls "/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe" || true
+      - name: Build
+        run: cargo xtask bundle session_drummer_plugin --release; ls target/release/*.pdb
+      - name: Compare
+        if: always()
+        run: |
+          set +e
+          run() { echo "##### $1"; shift; timeout 100 "$@" > o.txt 2>&1; echo "exit $?"; tail -8 o.txt; }
+          NEW="target/bundled/Session Drummer.vst3"
+          OLD="$(find c/old -name 'Session Drummer.vst3' | head -1)"
+          DEX="$(find c/dexed -iname '*.vst3' | head -1)"
+          for m in --validate-in-process ""; do
+            run "dexed $m" ./pluginval.exe --strictness-level 5 --skip-gui-tests $m --validate "$DEX"
+            run "0.11 $m" ./pluginval.exe --strictness-level 5 --skip-gui-tests $m --validate "$OLD"
+            run "0.12 $m" ./pluginval.exe --strictness-level 5 --skip-gui-tests $m --validate "$NEW"
+          done
+          true
+      - name: Crash report
+        if: always()
+        run: |
+          set +e
+          CDB="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
+          timeout 200 "$CDB" -g -G -lines -y "$(cygpath -w target/release)" -c ".lastevent; .exr -1; r; kn 60; q" ./pluginval.exe --strictness-level 5 --skip-gui-tests --validate-in-process --validate "$(cygpath -w "$PWD/target/bundled/Session Drummer.vst3")" 2>&1 | grep -v '^ModLoad' | tail -120
+          true
+      - name: CLAP checker
+        if: always()
+        run: |
+          cargo install --locked --git https://github.com/free-audio/clap-validator --rev 1ca4c22f3214089d8c422a8df096d977adfe7ce7 clap-validator
+          clap-validator validate "target/bundled/Session Drummer.clap" 2>&1 | tail -60
