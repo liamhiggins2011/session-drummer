@@ -134,6 +134,7 @@ pub fn play_along(song: &Path, dir: &Path, drummer: Option<&str>, follow: bool, 
     k.samples = Some(kit);
     k.perc = Some(crate::samples::builtin_perc());
     k.big = st.big_snare;
+    k.clear = true;
     let era = 3;
     let stem = song.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "song".into());
     let base = format!("{stem} + {}{}", st.drummer, if follow { " (follow)" } else { "" });
