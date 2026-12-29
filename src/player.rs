@@ -32,7 +32,11 @@ pub struct Shared {
     pub host_tempo: Option<f32>,
     /// Plug-in only: start/stop and position follow the host's transport.
     pub follow_host: bool,
-    /// The clearer 0.12 mix of the built-in kit (`Kit::clear`).
+    /// Play the Studio Kit (else the Classic Kit) when no sample folder is
+    /// chosen, and how this drummer has it set up.
+    pub studio: bool,
+    pub sound: crate::synth::Sound,
+    /// The clearer 0.12 mix of the Classic Kit (`Kit::clear`).
     pub clear: bool,
     /// Closed hi-hat source (samples::HAT_*) and its recordings for built-in / custom.
     pub hat_mode: u8,
@@ -241,6 +245,8 @@ impl Shared {
             samples: None,
             big: false,
             clear: true,
+            studio: true,
+            sound: crate::synth::Sound::default(),
             sound_on: true,
             midi_on: true,
             drum_map: crate::groove::gm_map(),
@@ -331,6 +337,7 @@ impl Player {
         }
         self.kit.big = sh.big;
         self.kit.clear = sh.clear && sh.kit == 0;
+        self.kit.sound = sh.sound;
         self.kit.hat_mode = sh.hat_mode;
         let perc = sh.perc.as_ref().filter(|_| sh.natural);
         if self.kit.perc.as_ref().map(Arc::as_ptr) != perc.map(Arc::as_ptr) {

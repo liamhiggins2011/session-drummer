@@ -31,13 +31,19 @@ pub fn song_for(st: &Style) -> Vec<Section> {
     sections
 }
 
+/// The kit new songs play. `SESSION_DRUMMER_KIT=classic` renders with the
+/// Classic Kit, `SESSION_DRUMMER_KIT=<folder>` with that one.
+fn demo_kit() -> Result<Arc<crate::samples::SampleKit>, String> {
+    match std::env::var_os("SESSION_DRUMMER_KIT") {
+        Some(d) if d == "classic" => crate::samples::builtin(),
+        Some(d) => crate::samples::load(Path::new(&d)).map(Arc::new),
+        None => crate::samples::studio(),
+    }
+}
+
 pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    // SESSION_DRUMMER_KIT=<folder> renders with that kit instead of the built-in one
-    let kit = Arc::new(match std::env::var_os("SESSION_DRUMMER_KIT") {
-        Some(d) => crate::samples::load(Path::new(&d))?,
-        None => crate::samples::load_builtin()?,
-    });
+    let kit = demo_kit()?;
     let sr = 44100.0f32;
     for st in STYLES {
         if let Some(o) = only
@@ -63,6 +69,7 @@ pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
         k.perc = Some(crate::samples::builtin_perc());
         k.big = st.big_snare;
         k.clear = true;
+        k.sound = crate::synth::sound_of(st.drummer);
         let era = 3;
         let mut wav = hound::WavWriter::create(
             dir.join(format!("{:02}-{}-{}.wav", STYLES.iter().position(|s| s.drummer == st.drummer).unwrap_or(0) + 1, st.drummer, st.genre.replace(['&', ' '], ""))),
@@ -91,7 +98,7 @@ pub fn run(dir: &Path, only: Option<&str>, meter: Meter) -> Result<(), String> {
 /// Every cymbal, soft then hard, two seconds apart: for judging how they sound.
 pub fn cymbals(path: &Path) -> Result<(), String> {
     use crate::groove::Piece;
-    let kit = Arc::new(crate::samples::load_builtin()?);
+    let kit = demo_kit()?;
     let sr = 44100.0f32;
     let mut k = crate::synth::Kit::new();
     k.samples = Some(kit);
@@ -129,12 +136,13 @@ pub fn play_along(song: &Path, dir: &Path, drummer: Option<&str>, follow: bool, 
     let evs = crate::groove::render_song_at(st, &sections, h.tempo);
     let end = song_ticks(&sections);
     let (audio, sr) = crate::samples::decode_song(song, 15.0 * 60.0).ok_or("Couldn't read that file as audio")?;
-    let kit = Arc::new(crate::samples::load_builtin()?);
+    let kit = demo_kit()?;
     let mut k = crate::synth::Kit::new();
     k.samples = Some(kit);
     k.perc = Some(crate::samples::builtin_perc());
     k.big = st.big_snare;
     k.clear = true;
+    k.sound = crate::synth::sound_of(st.drummer);
     let era = 3;
     let stem = song.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "song".into());
     let base = format!("{stem} + {}{}", st.drummer, if follow { " (follow)" } else { "" });

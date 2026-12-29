@@ -244,11 +244,14 @@ fn songs_from_0_11_open_with_their_own_hats_and_fills() {
         s["perf"].as_object_mut().unwrap().remove("hats_fills");
     }
     assert!(w.app().save().clear, "new songs have the clearer mix");
+    assert!(w.app().save().studio, "and the Studio Kit");
     old.as_object_mut().unwrap().remove("clear");
+    old.as_object_mut().unwrap().remove("studio");
     w.h.state_mut().restore(&serde_json::from_value(old).unwrap());
     w.h.run_steps(3);
     assert!(w.app().save().sections.iter().all(|s| s.perf.natural && !s.perf.hats_fills));
     assert!(!w.app().save().clear, "and the kit is mixed as it was");
+    assert!(!w.app().save().studio, "and is the one the song was made with");
     w.click("+ Add section");
     assert!(w.app().sections.iter().all(|s| !s.perf.hats_fills), "adding a section doesn't change it");
     w.click(HATS_FILLS);

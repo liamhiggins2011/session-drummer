@@ -507,9 +507,11 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
                     app.set_natural(false);
                     app.set_hats_fills(false);
                     app.set_clear(false);
+                    app.set_studio(false);
                 } else if song == UNTOUCHED_BEFORE_HATS_FILLS {
                     app.set_hats_fills(false);
                     app.set_clear(false);
+                    app.set_studio(false);
                 } else if let Ok(saved) = serde_json::from_str::<ui::Saved>(&song) {
                     app.restore(&saved);
                 }

@@ -404,7 +404,62 @@ impl Default for Channel {
     }
 }
 
+/// How a drummer has the Studio Kit set up and recorded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sound {
+    /// Room mics against the close ones: 0.5 dry, 2 a studio, 5 a trashy live room.
+    pub room: f32,
+    /// Tuning of the kick, snare and toms (1 = as recorded).
+    pub tune: [f32; 3],
+    /// Tape and cloth on the snare and toms: how fast they stop ringing (0 = wide open).
+    pub damp: f32,
+}
+
+impl Default for Sound {
+    fn default() -> Sound {
+        Sound { room: 2.0, tune: [1.0; 3], damp: 0.0 }
+    }
+}
+
+/// Every drummer's own set-up of the Studio Kit.
+pub fn sound_of(drummer: &str) -> Sound {
+    let (room, kick, snare, toms, damp) = match drummer {
+        "Mason" => (2.8, 1.0, 1.0, 1.0, 0.0),     // arena rock
+        "Theo" => (3.0, 1.05, 1.07, 1.06, 3.0),   // garage punk
+        "Iris" => (1.6, 1.03, 1.05, 1.04, 5.0),   // indie pop
+        "Ruth" => (1.4, 0.97, 0.95, 0.96, 6.0),   // acoustic ballad
+        "Dex" => (0.6, 0.96, 0.98, 0.95, 11.0),   // neo soul
+        "Nova" => (0.5, 1.04, 1.08, 1.0, 12.0),   // house
+        "Kito" => (0.9, 0.95, 0.97, 0.94, 10.0),  // boom bap
+        "Lena" => (1.8, 1.05, 1.1, 1.1, 0.0),     // latin
+        "Rhett" => (3.4, 0.95, 0.93, 0.93, 0.0),  // heavy grunge
+        "Wren" => (4.2, 0.9, 0.88, 0.88, 0.0),    // sludge
+        "Ivo" => (1.0, 1.03, 1.05, 1.0, 9.0),     // post-punk
+        "Sable" => (4.5, 0.96, 0.95, 0.95, 0.0),  // goth
+        "Dee" => (2.2, 1.08, 1.1, 1.06, 5.0),     // hardcore
+        "Juno" => (5.0, 0.97, 0.97, 0.97, 0.0),   // shoegaze
+        "Otis" => (0.7, 1.03, 1.09, 1.04, 9.0),   // funk
+        "Della" => (2.0, 1.0, 1.03, 1.0, 7.0),    // 60s soul
+        "Boone" => (1.3, 1.0, 1.02, 1.0, 6.0),    // country
+        "Kofi" => (1.1, 0.94, 1.12, 1.08, 6.0),   // reggae
+        "Ellis" => (2.2, 1.12, 1.08, 1.12, 0.0),  // jazz
+        "Julius" => (3.8, 0.97, 0.96, 0.95, 0.0), // arena grunge
+        "Ansel" => (3.2, 0.97, 0.98, 0.92, 3.0),  // tribal post-punk
+        "Oliver" => (4.0, 0.98, 0.96, 0.97, 0.0), // arena showman
+        "Hollis" => (3.6, 1.0, 0.94, 0.95, 8.0),  // lo-fi basement
+        "Ezra" => (1.9, 1.05, 1.08, 1.08, 2.0),   // math rock
+        "Rufus" => (2.6, 0.97, 1.0, 0.97, 3.0),   // 70s shuffle
+        "Wade" => (3.4, 1.02, 1.04, 1.02, 4.0),   // surf and garage
+        "Clay" => (3.0, 0.92, 0.9, 0.9, 2.0),     // desert stoner
+        "Nell" => (2.4, 1.0, 1.02, 1.0, 5.0),     // britpop
+        _ => return Sound::default(),
+    };
+    Sound { room, tune: [kick, snare, toms], damp }
+}
+
 pub struct Kit {
+    /// The drummer's set-up of the Studio Kit; other kits ignore it.
+    pub sound: Sound,
     pub mix: [Channel; 6],
     pub voices: Vec<Voice>,
     pub samples: Option<Arc<SampleKit>>,
@@ -443,6 +498,7 @@ struct Biquad {
 }
 
 impl Biquad {
+    const FLAT: Biquad = Biquad { b: [1.0, 0.0, 0.0], a: [0.0; 2], z: [[0.0; 2]; 2] };
     fn shelf(sr: f32, f: f32, db: f32, high: bool) -> Biquad {
         let a = 10f32.powf(db / 40.0);
         let w = TAU * f / sr;
@@ -484,6 +540,16 @@ impl Biquad {
 #[path = "airwindows.rs"]
 mod airwindows;
 
+/// Which EQ the kick and snare get.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Mixed {
+    #[default]
+    Old,
+    /// The 0.12 mix of the Classic Kit (`Kit::clear`).
+    Clear,
+    Studio,
+}
+
 /// The mix engineer's part: kick and snare EQ, then a glue compressor and
 /// Airwindows Tape (saturation, head bump, soft clip) on the whole kit so it
 /// sits at a record-like level.
@@ -491,32 +557,38 @@ mod airwindows;
 struct Bus {
     sr: f32,
     tape: [airwindows::TapeChannel; 2],
-    kick: [Biquad; 2],
+    kick: [Biquad; 3],
     snare: [Biquad; 2],
     env: f32,
     gain: f32,
-    /// The 0.12 mix of the built-in kit (`Kit::clear`).
-    clear: bool,
+    mixed: Mixed,
     rumble: Biquad,
 }
 
 impl Bus {
-    fn prepare(&mut self, sr: f32, clear: bool) {
-        if self.clear != clear {
-            (self.clear, self.sr) = (clear, 0.0);
+    fn prepare(&mut self, sr: f32, mixed: Mixed) {
+        if self.mixed != mixed {
+            (self.mixed, self.sr) = (mixed, 0.0);
         }
         if self.sr != sr {
             self.sr = sr;
             // kick: weight in the sub, a little beater click
-            self.kick = [Biquad::shelf(sr, 70.0, 5.0, false), Biquad::peak(sr, 3500.0, 2.5, 1.2)];
+            self.kick = [Biquad::shelf(sr, 70.0, 5.0, false), Biquad::peak(sr, 3500.0, 2.5, 1.2), Biquad::FLAT];
             // snare: body and crack
             self.snare = [Biquad::peak(sr, 210.0, 3.0, 1.0), Biquad::shelf(sr, 5000.0, 3.5, true)];
-            if clear {
+            if mixed == Mixed::Studio {
+                // The close mics hear the kick's box (180 Hz) more than its
+                // weight. Set against the drums on real rock recordings.
+                self.rumble = Biquad::highpass(sr, 32.0);
+                self.kick = [Biquad::peak(sr, 58.0, 9.0, 0.9), Biquad::peak(sr, 190.0, -8.0, 0.8), Biquad::peak(sr, 3500.0, 7.0, 0.9)];
+                self.snare = [Biquad::peak(sr, 205.0, -2.5, 1.0), Biquad::shelf(sr, 5000.0, 4.0, true)];
+            }
+            if mixed == Mixed::Clear {
                 // The kick recordings peak at 42 Hz, below most speakers, and
                 // the boost above made over half of the whole kit's energy sub
                 // bass. Take the rumble out and put the weight where it's heard.
                 self.rumble = Biquad::highpass(sr, 54.0);
-                self.kick = [Biquad::peak(sr, 85.0, 5.5, 0.9), Biquad::peak(sr, 3500.0, 6.0, 1.0)];
+                self.kick = [Biquad::peak(sr, 85.0, 5.5, 0.9), Biquad::peak(sr, 3500.0, 6.0, 1.0), Biquad::FLAT];
             }
             self.gain = 1.0;
             self.tape = [airwindows::TapeChannel::new(sr); 2];
@@ -525,9 +597,10 @@ impl Bus {
     fn group(&mut self, g: usize, ch: usize, x: f32) -> f32 {
         match g {
             0 => {
-                let x = if self.clear { self.rumble.run(ch, x) } else { x };
+                let x = if self.mixed != Mixed::Old { self.rumble.run(ch, x) } else { x };
                 let y = self.kick[0].run(ch, x);
-                self.kick[1].run(ch, y)
+                let y = self.kick[1].run(ch, y);
+                if self.mixed == Mixed::Studio { self.kick[2].run(ch, y) } else { y }
             }
             1 => {
                 let y = self.snare[0].run(ch, x);
@@ -555,7 +628,7 @@ impl Bus {
 
 impl Kit {
     pub fn new() -> Kit {
-        Kit { mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, clear: false, hat_mode: 0, perc: None, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default(), buzz: 0.0, buzz_f: [0.0; 2], trim: [1.0; 6], stems: [(0.0, 0.0); 6] }
+        Kit { sound: Sound::default(), mix: [Channel::default(); 6], voices: Vec::with_capacity(64), samples: None, big: false, clear: false, hat_mode: 0, perc: None, hat_layers: None, svoices: Vec::with_capacity(64), last: [usize::MAX; NPIECE], seed: 0x1234_5678, room: None, gate: 0.0, tone_l: [0.0; 2], tone_r: [0.0; 2], bus: Bus::default(), buzz: 0.0, buzz_f: [0.0; 2], trim: [1.0; 6], stems: [(0.0, 0.0); 6] }
     }
     pub fn trigger(&mut self, piece: Piece, vel: u8, kit: usize, era: usize) {
         if matches!(piece, Piece::HatClosed | Piece::HatPedal) {
@@ -612,7 +685,18 @@ impl Kit {
                     _ => 1.0,
                 }
                 .clamp(0.88, 1.1);
-                if let Some(sv) = crate::samples::voice(&sk, piece, vel, rnd, &mut self.last, pitch, e.width, self.big) {
+                if let Some(mut sv) = crate::samples::voice(&sk, piece, vel, rnd, &mut self.last, pitch, e.width, self.big) {
+                    if sk.studio {
+                        let s = self.sound;
+                        let (tune, damp) = match piece {
+                            // a blanket in the kick, a felt on the heads
+                            Piece::Kick => (s.tune[0], s.damp * 0.5),
+                            Piece::Snare => (s.tune[1], s.damp),
+                            Piece::TomHigh | Piece::TomMid | Piece::TomFloor => (s.tune[2], s.damp * 0.5),
+                            _ => (1.0, 0.0),
+                        };
+                        sv.set_up(s.room, tune, damp);
+                    }
                     if matches!(piece, Piece::Crash | Piece::China | Piece::Splash | Piece::Ride | Piece::RideBell) {
                         // re-striking a ringing cymbal: one wash, not a growing pile of copies
                         let crashy = matches!(piece, Piece::Crash | Piece::China | Piece::Splash);
@@ -669,8 +753,10 @@ impl Kit {
     pub fn next(&mut self, sr: f32, era: usize) -> (f32, f32) {
         let e = ERAS[era.min(ERAS.len() - 1)];
         let n = self.noise();
-        let clear = self.clear && self.samples.as_ref().is_some_and(|s| s.builtin);
-        self.bus.prepare(sr, clear);
+        // the Studio Kit brings its own mix; "clear" repairs the Classic Kit's
+        let studio = self.samples.as_ref().is_some_and(|s| s.studio);
+        let clear = self.clear && !studio && self.samples.as_ref().is_some_and(|s| s.builtin);
+        self.bus.prepare(sr, if studio { Mixed::Studio } else if clear { Mixed::Clear } else { Mixed::Old });
         let mut l = 0.0;
         let mut r = 0.0;
         let mut send = 0.0;

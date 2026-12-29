@@ -16,6 +16,11 @@
 - **A kick a drummer would play.** To a heard song each drummer plays 1 and 3
   and the pickups from their own beat, and moves only where the song is plain
   about it. Copying every bass note put kicks where nobody would play them.
+- **A new drum kit, the Studio Kit.** Recorded with close and room microphones
+  (from DRSKit by the DrumGizmo team), and set up differently for each of the 28
+  drummers: tuning, damping and how much room. Songs made before 0.12 open with
+  the kit they were made with, now called the Classic Kit; switch under Drum
+  sounds.
 - **Play your own electronic drum kit** (standalone app). Plug it in and its
   pads play Session Drummer's drums, with or without a song running. "My kit"
   at the bottom of the window picks another one or turns it off.

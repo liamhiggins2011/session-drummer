@@ -242,7 +242,10 @@ pub struct Saved {
     /// Plug-in: listening to the Listen input (off for songs from 0.9 and before).
     #[serde(default)]
     pub listen_live: bool,
-    /// The clearer mix of the built-in kit (off for songs from before 0.12).
+    /// Plays the Studio Kit; songs from before 0.12 were made with the Classic Kit.
+    #[serde(default)]
+    pub studio: bool,
+    /// The clearer mix of the Classic Kit (off for songs from before 0.12).
     #[serde(default)]
     pub clear: bool,
 }
@@ -435,6 +438,7 @@ impl App {
             heard: self.heard.clone(),
             listen_live: sh.listen.on,
             clear: sh.clear,
+            studio: sh.studio,
         }
     }
 
@@ -446,6 +450,7 @@ impl App {
             self.style = i;
             self.genre = GENRES.iter().position(|g| *g == STYLES[i].genre).unwrap_or(0);
         }
+        self.set_studio(s.studio);
         self.sections = s.sections.clone();
         self.committed = self.sections.clone();
         self.undo.clear();
@@ -780,11 +785,15 @@ impl App {
             None => "Loading the built-in kit…".into(),
         };
         std::thread::spawn(move || {
+            let own = || {
+                let studio = shared.lock().unwrap().studio;
+                if studio { samples::studio() } else { samples::builtin() }
+            };
             let perc = samples::builtin_perc();
             shared.lock().unwrap().perc = Some(perc);
             let res = match &folder {
                 Some(f) => samples::load(f).map(Arc::new),
-                None => samples::builtin(),
+                None => own(),
             };
             match res {
                 Ok(kit) => {
@@ -793,14 +802,18 @@ impl App {
                         Some(f) => samples::remember(f),
                         None => samples::forget(),
                     }
-                    shared.lock().unwrap().samples = Some(kit);
+                    let mut sh = shared.lock().unwrap();
+                    // a song that wants the other kit may have been opened meanwhile
+                    if !kit.builtin || kit.studio == sh.studio {
+                        sh.samples = Some(kit);
+                    }
                 }
                 Err(e) => {
                     let what = folder.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "the built-in kit".into());
                     *status.lock().unwrap() = format!("Couldn't use {what}: {e}");
                     // a broken folder: fall back to the kit that always works
                     if folder.is_some()
-                        && let Ok(kit) = samples::builtin() {
+                        && let Ok(kit) = own() {
                             shared.lock().unwrap().samples = Some(kit);
                         }
                 }
@@ -832,7 +845,15 @@ impl App {
         }
     }
 
-    /// Use the clearer 0.12 mix of the built-in kit?
+    /// Which kit plays when no sample folder is chosen: the Studio or the Classic Kit.
+    pub fn set_studio(&mut self, on: bool) {
+        let was = std::mem::replace(&mut self.engine.shared.lock().unwrap().studio, on);
+        if was != on && samples::find_default().is_none() {
+            self.load_samples(None);
+        }
+    }
+
+    /// Use the clearer 0.12 mix of the Classic Kit?
     #[allow(dead_code)] // the plug-in needs it
     pub fn set_clear(&mut self, on: bool) {
         self.engine.shared.lock().unwrap().clear = on;
@@ -928,6 +949,7 @@ impl App {
         }
         sh.tempo = self.tempo;
         sh.big = self.st().big_snare;
+        sh.sound = synth::sound_of(self.st().drummer);
         sh.natural = self.natural();
         if sh.range != range {
             sh.range = range;
@@ -1724,9 +1746,9 @@ impl App {
         ui.label(egui::RichText::new("DRUM SOUNDS").small().strong().color(DIM));
         ui.add_space(3.0);
         {
-            let (kit, loaded) = {
+            let (kit, loaded, builtin, studio) = {
                 let sh = self.engine.shared.lock().unwrap();
-                (sh.kit, sh.samples.as_ref().map(|k| k.name.clone()))
+                (sh.kit, sh.samples.as_ref().map(|k| k.name.clone()), sh.samples.as_ref().is_some_and(|k| k.builtin), sh.studio)
             };
             let status = self.sample_status.lock().unwrap().clone();
             ui.horizontal(|ui| {
@@ -1740,7 +1762,6 @@ impl App {
                 {
                     self.ask_file(ui.ctx(), Ask::SampleFolder);
                 }
-                let builtin = loaded.as_deref() == Some(samples::BUILTIN_NAME);
                 if loaded.is_some() && !builtin && ui.button("Use built-in kit").on_hover_text("The real drum kit that comes with Session Drummer").clicked() {
                     self.load_samples(None);
                     self.engine.shared.lock().unwrap().kit = 0;
@@ -1749,8 +1770,21 @@ impl App {
                     self.engine.shared.lock().unwrap().kit = 0;
                 }
             });
+            if builtin {
+                let mut pick = studio;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut pick, true, samples::STUDIO_NAME).on_hover_text("Close and room microphones, set up and tuned differently for every drummer");
+                    ui.selectable_value(&mut pick, false, "Classic Kit").on_hover_text("The kit from before 0.12, recorded from above. Older songs open with it.");
+                });
+                if pick != studio {
+                    self.set_studio(pick);
+                }
+            }
+            if loaded.as_deref() == Some(samples::STUDIO_NAME) {
+                ui.label(egui::RichText::new("Made from DRSKit by the DrumGizmo team (CC BY 4.0)").small().color(DIM));
+            }
             if loaded.as_deref().map(|n| n.contains("Salamander")).unwrap_or(false) {
-                let from = if loaded.as_deref() == Some(samples::BUILTIN_NAME) { "built in" } else { "from your sample folder" };
+                let from = if builtin { "built in" } else { "from your sample folder" };
                 ui.label(egui::RichText::new(format!("Salamander Drumkit by Alexander Holm (CC BY-SA 3.0), {from}")).small().color(DIM));
             }
             // closed hi-hat source
@@ -1805,10 +1839,10 @@ impl App {
             });
             ui.label(egui::RichText::new(synth::ERAS[era].blurb).small().color(DIM));
             sh.era = era;
-            let builtin = sh.kit == 0 && sh.samples.as_ref().is_some_and(|s| s.builtin);
+            let classic = sh.kit == 0 && sh.samples.as_ref().is_some_and(|s| s.builtin && !s.studio);
             let mut clear = sh.clear;
-            ui.add_enabled(builtin, egui::Checkbox::new(&mut clear, "Clearer low end, wider cymbals"))
-                .on_hover_text("Less rumble under the kick and more of what speakers can play. For the built-in recorded kit; songs from before 0.12 open with it off.");
+            ui.add_enabled(classic, egui::Checkbox::new(&mut clear, "Clearer low end, wider cymbals"))
+                .on_hover_text("Less rumble under the kick and more of what speakers can play. For the Classic Kit; songs from before 0.12 open with it off.");
             sh.clear = clear;
         }
         ui.add_space(8.0);

@@ -15,4 +15,5 @@ Plug-in (Ableton Live, FL Studio, Cubase, Studio One, Reaper, Bitwig...)
   If your DAW only lets you add effects, use "Session Drummer FX".
 
 The real drum kit is built in - nothing else to install.
-Drum recordings: Salamander Drumkit by Alexander Holm, CC BY-SA 3.0 (see CREDITS.txt).
+Drum recordings: DRSKit by the DrumGizmo team, CC BY 4.0, and Salamander Drumkit by
+Alexander Holm, CC BY-SA 3.0 (see CREDITS.txt).

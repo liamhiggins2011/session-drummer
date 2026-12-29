@@ -10,6 +10,8 @@ use std::sync::{Arc, OnceLock};
 
 pub struct Sample {
     pub data: Vec<i16>, // interleaved stereo
+    /// The same hit in the room mics, as long as `data` (empty = not recorded).
+    pub room: Vec<i16>,
     pub sr: f32,
     pub frames: usize,
 }
@@ -21,8 +23,10 @@ pub struct Layer {
 }
 
 pub struct SampleKit {
-    /// The kit that comes with the program.
+    /// A kit that comes with the program.
     pub builtin: bool,
+    /// The Studio Kit: close and room mics, set up for each drummer (`synth::Sound`).
+    pub studio: bool,
     pub name: String,
     pub folder: PathBuf,
     /// Velocity layers per piece, softest first.
@@ -198,9 +202,16 @@ fn decode_raw(src: Box<dyn symphonia::core::io::MediaSource>, ext: &str, mix: Op
 /// To 16-bit, scaled by the kit's level, with a short fade at the cut so a
 /// trimmed tail doesn't click.
 fn finish(raw: Raw, gain: f32) -> Sample {
-    let mut data: Vec<i16> = raw.data.iter().map(|x| (x * gain * 32767.0).clamp(-32768.0, 32767.0) as i16).collect();
+    let mut data = to_16_bit(&raw.data, raw.sr, gain);
     let frames = data.len() / 2;
-    let fade = (raw.sr * 0.05) as usize;
+    data.truncate(frames * 2);
+    Sample { data, room: Vec::new(), sr: raw.sr, frames }
+}
+
+fn to_16_bit(x: &[f32], sr: f32, gain: f32) -> Vec<i16> {
+    let mut data: Vec<i16> = x.iter().map(|x| (x * gain * 32767.0).clamp(-32768.0, 32767.0) as i16).collect();
+    let frames = data.len() / 2;
+    let fade = (sr * 0.05) as usize;
     if frames > fade * 2 {
         for i in 0..fade {
             let g = i as f32 / fade as f32;
@@ -209,7 +220,7 @@ fn finish(raw: Raw, gain: f32) -> Sample {
             data[f * 2 + 1] = (data[f * 2 + 1] as f32 * g) as i16;
         }
     }
-    Sample { data, sr: raw.sr, frames }
+    data
 }
 
 fn decode(path: &Path, max_secs: f32) -> Option<Sample> {
@@ -243,6 +254,9 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
 #[path = "builtin_kit.rs"]
 mod builtin_kit;
 
+#[path = "studio_kit.rs"]
+mod studio_kit;
+
 #[path = "kitformats.rs"]
 mod kitformats;
 
@@ -267,13 +281,30 @@ impl Src {
         match self {
             Src::File(f) => decode_raw(Box::new(std::fs::File::open(f).ok()?), &ext(f), None, max_secs),
             Src::Mix(f, m) => decode_raw(Box::new(std::fs::File::open(f).ok()?), &ext(f), Some(m), max_secs),
-            Src::Mem(_, b) => decode_raw(Box::new(Cursor::new(*b)), "flac", None, max_secs),
+            Src::Mem(_, b) => decode_raw(Box::new(Cursor::new(*b)), kind(b), None, max_secs),
+        }
+    }
+    /// The room mics of a Studio Kit hit (its channels 3 and 4).
+    fn decode_room(&self, max_secs: f32) -> Vec<f32> {
+        match self {
+            Src::Mem(_, b) if kind(b) == "ogg" => {
+                let room = Arc::new(vec![(2, 1.0, 0.0), (3, 0.0, 1.0)]);
+                decode_raw(Box::new(Cursor::new(*b)), "ogg", Some(&room), max_secs).map(|r| r.data).unwrap_or_default()
+            }
+            _ => Vec::new(),
         }
     }
 }
 
-/// Name shown for the kit that comes with Session Drummer.
-pub const BUILTIN_NAME: &str = "Built-in Kit (Salamander Drumkit)";
+/// What an embedded recording is stored as.
+fn kind(b: &[u8]) -> &'static str {
+    if b.starts_with(b"OggS") { "ogg" } else { "flac" }
+}
+
+/// Names shown for the kits that come with Session Drummer: the one new songs
+/// play, and the one songs from before 0.12 were made with.
+pub const STUDIO_NAME: &str = "Studio Kit";
+pub const BUILTIN_NAME: &str = "Classic Kit (Salamander Drumkit)";
 
 /// The real drum kit compiled into the program (Salamander Drumkit by
 /// Alexander Holm, CC BY-SA 3.0) — works with nothing installed.
@@ -281,6 +312,26 @@ pub fn load_builtin() -> Result<SampleKit, String> {
     let files = builtin_kit::FILES.iter().map(|(n, b)| Src::Mem(n, b)).collect();
     let kit = load_from(files, BUILTIN_NAME.to_string(), PathBuf::new())?;
     Ok(SampleKit { builtin: true, ..kit })
+}
+
+/// The Studio Kit (from DRSKit by the DrumGizmo team, CC BY 4.0), with the
+/// Classic Kit's cowbell, which it doesn't have.
+pub fn load_studio() -> Result<SampleKit, String> {
+    let bell = builtin_kit::FILES.iter().filter(|f| f.0.starts_with("cowbell"));
+    let files = studio_kit::FILES.iter().chain(bell).map(|(n, b)| Src::Mem(n, b)).collect();
+    let kit = load_from(files, STUDIO_NAME.to_string(), PathBuf::new())?;
+    // the overheads and bottom snare mic already hear the wires rattle
+    Ok(SampleKit { builtin: true, studio: true, buzz: 0.0, ..kit })
+}
+
+/// The Studio Kit, decoded once and shared like `builtin()`.
+pub fn studio() -> Result<Arc<SampleKit>, String> {
+    static KIT: OnceLock<Arc<SampleKit>> = OnceLock::new();
+    if let Some(k) = KIT.get() {
+        return Ok(k.clone());
+    }
+    let k = Arc::new(load_studio()?);
+    Ok(KIT.get_or_init(|| k).clone())
 }
 
 /// The built-in kit, decoded once and shared by every window and every
@@ -449,7 +500,7 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
                 }
                 let (pi, slot, lv, p, max) = &jobs[i];
                 if let Some(s) = p.decode(*max) {
-                    out.push((i, (*pi, *slot, *lv, s)));
+                    out.push((i, (*pi, *slot, *lv, s, p.decode_room(*max))));
                 }
             }
             out
@@ -458,10 +509,10 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
     let mut pieces: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
     let mut alt: Vec<Vec<Layer>> = (0..NPIECE).map(|_| Vec::new()).collect();
     let mut count = 0;
-    let mut decoded: Vec<(usize, (usize, usize, f32, Raw))> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
+    let mut decoded: Vec<(usize, (usize, usize, f32, Raw, Vec<f32>))> = handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect();
     // the threads finish in any order; a song must play the same recordings every time it's opened
     decoded.sort_by_key(|d| d.0);
-    let decoded: Vec<(usize, usize, f32, Raw)> = decoded.into_iter().map(|d| d.1).collect();
+    let decoded: Vec<(usize, usize, f32, Raw, Vec<f32>)> = decoded.into_iter().map(|d| d.1).collect();
     // level each instrument the way the built-in kit is levelled: its loudest
     // hit near full scale, its softer layers kept in proportion
     let mut peaks: HashMap<(usize, usize), f32> = HashMap::new();
@@ -473,9 +524,12 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
         }
     }
     {
-        for (pi, slot, lv, s) in decoded {
+        for (pi, slot, lv, s, room) in decoded {
             let gain = peaks.get(&(pi, slot)).map(|p| if *p > 1e-6 { (0.89 / p).min(16.0) } else { 1.0 }).unwrap_or(1.0);
-            let s = finish(s, gain);
+            let mut s = finish(s, gain);
+            if room.len() == s.data.len() {
+                s.room = to_16_bit(&room, s.sr, gain);
+            }
             // a silent recording would drop hits
             if hit_level(&s) < 1e-4 {
                 continue;
@@ -540,7 +594,7 @@ fn assemble_with(groups: Groups, name: String, folder: PathBuf, normalize: bool)
             decay[sp] = 4.0;
         }
     }
-    Ok(SampleKit { builtin: false, name, folder, pieces, alt, pitch, decay, drive, drums, files: count, buzz })
+    Ok(SampleKit { builtin: false, studio: false, name, folder, pieces, alt, pitch, decay, drive, drums, files: count, buzz })
 }
 
 fn share(layers: &[Layer]) -> Vec<Layer> {
@@ -735,6 +789,8 @@ pub struct SVoice {
     lp_a: f32,
     /// Overdrive into a trashy edge (0 = clean).
     drive: f32,
+    /// How much of the room mics to mix in, for recordings that have them.
+    room: f32,
 }
 
 impl SVoice {
@@ -757,6 +813,15 @@ impl SVoice {
             self.choke_rate = rate;
         }
     }
+    /// Set up for this drummer: the room around the drum, its tuning, and how
+    /// quickly a damped head stops ringing.
+    pub fn set_up(&mut self, room: f32, tune: f32, damp: f32) {
+        self.room = room;
+        self.rate *= tune as f64;
+        if damp > 0.0 && self.choke == 0.0 {
+            (self.choke, self.choke_rate) = (1.0, damp);
+        }
+    }
     pub fn done(&self) -> bool {
         self.pos as usize + 1 >= self.s.frames || (self.choke > 0.0 && self.choke * self.choke_rate > 180_000.0)
     }
@@ -767,9 +832,13 @@ impl SVoice {
         }
         let f = (self.pos - i as f64) as f32;
         let d = &self.s.data;
+        let rm = if self.room > 0.0 && self.s.room.len() == d.len() { &self.s.room[..] } else { &[] };
         // 4-point Hermite: far fewer artefacts than a straight line when the
         // kit's rate differs from the host's or a drum is retuned
-        let at = |k: usize, c: usize| d[k.min(self.s.frames - 1) * 2 + c] as f32;
+        let at = |k: usize, c: usize| {
+            let k = k.min(self.s.frames - 1) * 2 + c;
+            d[k] as f32 + rm.get(k).map_or(0.0, |x| *x as f32 * self.room)
+        };
         let h = |c: usize| {
             let (y0, y1, y2, y3) = (at(i.saturating_sub(1), c), at(i, c), at(i + 1, c), at(i + 2, c));
             let c1 = 0.5 * (y2 - y0);
@@ -903,6 +972,7 @@ pub fn layer_voice(layers: &[Layer], piece: Piece, vel: u8, rnd: f32, last: &mut
         lp: [0.0; 2],
         lp_a: 0.0,
         drive: 0.0,
+        room: 0.0,
     })
 }
 
@@ -923,27 +993,46 @@ mod tests {
 
     #[test]
     fn harder_hits_are_louder() {
-        let kit = super::builtin().unwrap();
-        for piece in [Piece::Kick, Piece::Snare, Piece::TomHigh, Piece::TomFloor, Piece::Crash, Piece::HatClosed] {
-            let sets = [&kit.pieces[piece.idx()], &kit.alt[piece.idx()]];
-            for layers in sets.into_iter().filter(|l| !l.is_empty()) {
-                let (soft, mid, hard) = (hit_db(layers, piece, 35), hit_db(layers, piece, 75), hit_db(layers, piece, 118));
-                assert!(mid - soft > 3.0 && hard - mid > 2.0 && hard - soft < 20.0, "{piece:?}: {soft:.1} {mid:.1} {hard:.1} dB");
+        for kit in [super::builtin().unwrap(), super::studio().unwrap()] {
+            for piece in [Piece::Kick, Piece::Snare, Piece::TomHigh, Piece::TomFloor, Piece::Crash, Piece::HatClosed] {
+                let sets = [&kit.pieces[piece.idx()], &kit.alt[piece.idx()]];
+                for layers in sets.into_iter().filter(|l| !l.is_empty()) {
+                    let (soft, mid, hard) = (hit_db(layers, piece, 35), hit_db(layers, piece, 75), hit_db(layers, piece, 118));
+                    assert!(mid - soft > 3.0 && hard - mid > 2.0 && hard - soft < 20.0, "{piece:?}: {soft:.1} {mid:.1} {hard:.1} dB");
+                }
             }
         }
     }
 
     #[test]
     fn no_recording_is_silent() {
-        let kit = super::builtin().unwrap();
-        for (i, layers) in kit.pieces.iter().chain(&kit.alt).enumerate() {
-            for l in layers {
-                assert!(l.takes.iter().all(|t| super::hit_level(t) > 1e-3), "drum {i}, level {}", l.level);
+        for kit in [super::builtin().unwrap(), super::studio().unwrap()] {
+            for (i, layers) in kit.pieces.iter().chain(&kit.alt).enumerate() {
+                for l in layers {
+                    assert!(l.takes.iter().all(|t| super::hit_level(t) > 1e-3), "drum {i}, level {}", l.level);
+                }
             }
         }
     }
 
     use super::*;
+
+    /// The Studio Kit has every drum the Classic Kit has, with room mics on
+    /// the drums, and every drummer has their own set-up of it.
+    #[test]
+    fn studio_kit_is_complete() {
+        let (old, new) = (builtin().unwrap(), studio().unwrap());
+        for p in Piece::ALL {
+            assert!(new.has(p) || !old.has(p), "{p:?} is missing");
+        }
+        for p in [Piece::Kick, Piece::Snare, Piece::TomHigh, Piece::Crash] {
+            assert!(new.pieces[p.idx()].iter().flat_map(|l| &l.takes).all(|t| t.room.len() == t.data.len()), "{p:?} has no room mics");
+        }
+        let mut sounds: Vec<_> = crate::groove::STYLES.iter().map(|s| format!("{:?}", crate::synth::sound_of(s.drummer))).collect();
+        sounds.sort();
+        sounds.dedup();
+        assert_eq!(sounds.len(), crate::groove::STYLES.len());
+    }
 
     #[test]
     fn builtin_kit_has_real_china_and_splash() {

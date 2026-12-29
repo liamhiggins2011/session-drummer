@@ -19,7 +19,7 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 - **Describe the sound** in your own words ("a laid-back 70s chorus with more ghost notes", "the whole song in 7/8, tight and machine-like") and the drummer's controls change to match. It works offline with built-in keyword matching, with a model running locally in [Ollama](https://ollama.com) (nothing leaves your computer), or with Claude using your own Anthropic API key or `ant auth login` sign-in. It only moves the controls, so the grooves are still the drummer's own, and Ctrl+Z undoes section changes.
 - Edit the beat by hand in the pattern view, like Logic's Drummer: click a cell to go from nothing to a soft hit to a hard hit and back. Step through the bars of a section with ◀ ▶. The drummer still adds the feel, timing and fine dynamics.
 - Song sections (intro, verse, chorus, bridge, outro) with crash on entry, count-in, fills into the next section and stop endings.
-- A built-in kit of 168 hits from the Salamander Drumkit, with velocity layers and alternate takes so repeated hits don't sound identical.
+- The **Studio Kit**: a real kit recorded with close and room microphones, set up differently for every drummer, from dry and damped funk to a trashy live room. Velocity layers and alternate takes keep repeated hits from sounding identical. The Classic Kit from earlier versions is still there, and older songs open with it.
 - A synth kit with a "sound era" picker from the 60s to the 20s that changes tuning, room, gated reverb and tape.
 - Point it at your own drums if you'd rather use those: a [DrumGizmo](https://drumgizmo.org) kit (its multi-microphone recordings are mixed down to stereo), a [Hydrogen](http://hydrogen-music.org) kit, an SFZ kit, or any folder of WAV, FLAC, AIFF, OGG or MP3 drum samples named by drum.
 
@@ -85,7 +85,8 @@ I built this with Claude, an AI coding assistant. I came up with the idea, the d
 
 ## Credits and license
 
-- Drum recordings: Salamander Drumkit by Alexander Holm, licensed CC BY-SA 3.0. The sample files stay under that license (see `assets/kit/CREDITS.txt`).
+- Studio Kit recordings: from [DRSKit](https://drumgizmo.org/wiki/doku.php?id=kits:drskit) by the DrumGizmo team, licensed CC BY 4.0, mixed down and trimmed (see `assets/studio/CREDITS-studio-kit.txt`).
+- Classic Kit recordings: Salamander Drumkit by Alexander Holm, licensed CC BY-SA 3.0. The sample files stay under that license (see `assets/kit/CREDITS.txt`).
 - Timing and accent feel: measured from the [Groove MIDI Dataset](https://magenta.tensorflow.org/datasets/groove) (Jon Gillick, Adam Roberts, Jesse Engel, Mohammad Norouzi, David Bamman; Google Magenta), licensed CC BY 4.0. `tools/gmd_pockets.py` turns it into `src/pocket.rs`.
 - Drum-bus tape saturation: translated from [Airwindows](https://github.com/airwindows/airwindows) Tape by Chris Johnson, MIT (see `THIRD_PARTY_NOTICES.md`).
 - Plug-in framework: [nih-plug](https://github.com/robbert-vdh/nih-plug). GUI: [egui](https://github.com/emilk/egui).
