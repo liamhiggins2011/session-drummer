@@ -91,7 +91,7 @@ mod tests {
             let mut perf = Perf::for_style(st);
             apply_preset(&mut perf, &st.presets[i]);
             perf.hats_fills = new;
-            let s = Section { name: "Verse".into(), bars: 8, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() };
+            let s = Section { name: "Verse".into(), bars: 8, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() };
             for e in render_song(st, &[s]) {
                 let step = ((e.tick + 60) / 120) as usize;
                 let lane = match e.piece {

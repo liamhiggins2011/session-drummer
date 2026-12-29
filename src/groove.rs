@@ -1301,6 +1301,13 @@ pub struct Section {
     /// phrase; the drummer's mid-section fills go there instead of every 4.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phrase_ends: Vec<u32>,
+    /// How much louder or softer than the section each heard bar is (dB), and
+    /// the beats where the band stops (bit b = beat b). With
+    /// `Perf::follow_rhythm` the drummer swells and stops along.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rests: Vec<u8>,
 }
 
 /// The MIDI note each drum is sent on (index = `Piece::idx`).
@@ -2442,6 +2449,10 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
             }
             two_hands(&mut hits);
             dedupe(&mut hits);
+            if perf.follow_rhythm && let Some(&r) = sec.rests.get(bar as usize).filter(|&&r| r != 0) {
+                hits.retain(|h| r >> (h.0 as usize / g).min(7) & 1 == 0);
+            }
+            let swell = if perf.follow_rhythm { sec.level.get(bar as usize).map_or(1.0, |db| 1.0 + 0.03 * db) } else { 1.0 };
             apply_edits(&mut hits, &sec.edits, bar, n, loud_scale);
             prev_fill = fill_from < n;
             let bar_tick = start + bar * bar_len;
@@ -2494,7 +2505,7 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 t += jit * spread * 0.7 * (0.15 + 0.85 * perf.humanize);
                 // dynamics: hats breathe across the bar, phrases lean into the
                 // downbeat, and the last bar builds toward the next section
-                let mut v = vel;
+                let mut v = vel * swell;
                 let dynr = 0.4 + 1.2 * perf.dynamics;
                 if matches!(piece, Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::Ride) {
                     // a steady stick pattern: the same accent shape each beat,
@@ -2636,7 +2647,7 @@ mod tests {
                 if i == 4 {
                     perf.ending = Ending::Stop;
                 }
-                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() }
+                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
             })
             .collect()
     }

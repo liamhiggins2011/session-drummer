@@ -268,7 +268,7 @@ pub fn default_song(style: &Style) -> Vec<Section> {
         perf.fills = fills;
         perf.cymbals.var = cym.max(perf.cymbals.var);
         f(&mut perf);
-        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() }
+        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
     };
     vec![
         mk("Intro", 4, 0.3, 0.4, 0.3, 0, 11, &|_| {}),
@@ -494,7 +494,7 @@ impl App {
         };
         std::thread::spawn(move || {
             if let Some((st, sr)) = samples::decode_song(&h.source, 15.0 * 60.0) {
-                shared.lock().unwrap().song = Some(Arc::new(crate::player::SongAudio::new(&st, sr, h.first_downbeat(), h.tempo)));
+                shared.lock().unwrap().song = Some(Arc::new(crate::player::SongAudio::new(&st, sr, h.grid(), h.tempo)));
             }
         });
     }
@@ -522,7 +522,7 @@ impl App {
         self.tempo = h.tempo;
         {
             let mut sh = self.engine.shared.lock().unwrap();
-            sh.song = Some(Arc::new(crate::player::SongAudio::new(stereo, sr, h.first_downbeat(), h.tempo)));
+            sh.song = Some(Arc::new(crate::player::SongAudio::new(stereo, sr, h.grid(), h.tempo)));
             sh.song_on = true;
             sh.follow_host = false;
             sh.seek = Some(0.0);
@@ -637,12 +637,44 @@ impl App {
         });
     }
 
+    /// The heard song's tempo, bar by bar, at the speed set now (empty = one
+    /// tempo): a saved MIDI file then lines up with the recording.
+    fn tempo_map(&self) -> Vec<(u32, f32)> {
+        let Some(h) = &self.heard else { return Vec::new() };
+        h.tempo_map().into_iter().map(|(t, bpm)| (t, bpm * self.tempo / h.tempo)).collect()
+    }
+
+    /// Standalone app: which electronic kit plays the drum sounds.
+    fn pads_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::player::PadChoice;
+        let short = |n: &str| n.split(':').next().unwrap_or(n).to_string();
+        let mut sh = self.engine.shared.lock().unwrap();
+        let pads = &mut sh.pads;
+        ui.label(egui::RichText::new("My kit").color(DIM)).on_hover_text("Play an electronic drum kit, plugged in by USB or MIDI, on these drum sounds");
+        let label = match (&pads.connected, &pads.choice) {
+            (Some(n), _) => short(n),
+            (None, PadChoice::Off) => "Off".into(),
+            _ => "None found".into(),
+        };
+        let inputs = pads.inputs.clone();
+        egui::ComboBox::from_id_salt("pads").width(110.0).truncate().selected_text(label).show_ui(ui, |ui| {
+            ui.selectable_value(&mut pads.choice, PadChoice::Auto, "Find it for me");
+            ui.selectable_value(&mut pads.choice, PadChoice::Off, "Off");
+            for n in inputs {
+                let text = short(&n);
+                ui.selectable_value(&mut pads.choice, PadChoice::Port(n), text);
+            }
+        });
+    }
+
     /// Stop using what was heard; the sections stay as they are.
     fn forget_heard(&mut self) {
         self.heard = None;
         for s in self.sections.iter_mut() {
             s.follow.clear();
             s.phrase_ends.clear();
+            s.level.clear();
+            s.rests.clear();
             s.perf.follow_rhythm = false;
         }
         self.engine.shared.lock().unwrap().song = None;
@@ -692,9 +724,9 @@ impl App {
             if ui.add_enabled(!busy, egui::Button::new("2×").small()).on_hover_text("It locked onto half time: listen again at twice this tempo").clicked() {
                 self.start_listen(h.source.clone(), Some(h.tempo * 2.0));
             }
-            if h.drift > 0.05 {
-                ui.label(egui::RichText::new("tempo drifts").small().color(Color32::from_rgb(230, 160, 90)))
-                    .on_hover_text("The song's tempo moves around (it wasn't played to a click), so the drummer only matches it on average");
+            if !h.steady() {
+                ui.label(egui::RichText::new("free tempo").small().color(Color32::from_rgb(230, 160, 90)))
+                    .on_hover_text("This wasn't played to a click, so the drummer follows its tempo bar by bar. A saved MIDI file carries those tempo changes too: let your DAW import them to line it up with the recording");
             }
             ui.add_space(8.0);
             let mut sh = self.engine.shared.lock().unwrap();
@@ -963,7 +995,7 @@ impl App {
             &clip
         };
         let map = self.engine.shared.lock().unwrap().drum_map;
-        let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range), &map);
+        let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range), &map, &self.tempo_map());
         if quick {
             self.quick_save(&name, &bytes);
         } else {
@@ -1558,7 +1590,7 @@ impl App {
             ui.checkbox(&mut perf.count_in, "Count-in").on_hover_text("The first bar is four stick clicks");
             if !self.sections[sel].follow.is_empty() {
                 let perf = &mut self.sections[sel].perf;
-                ui.checkbox(&mut perf.follow_rhythm, "Follow rhythm").on_hover_text("The kick plays where the bass plays in the song you listened to (bars where the bass rests keep the drummer's own kick)");
+                ui.checkbox(&mut perf.follow_rhythm, "Play to the song").on_hover_text("The kick follows the bass and accents of the song you listened to, and the drummer gets louder, softer and stops along with it. Off: the drummer's own patterns");
             }
             let perf = &mut self.sections[sel].perf;
             ui.add_space(6.0);
@@ -2622,14 +2654,15 @@ impl App {
                      (Logic and Ableton call MIDI note 24 \"C0\"; REAPER calls it C1.)",
                 );
             } else {
-                ui.label(egui::RichText::new("Live MIDI out").color(DIM));
+                self.pads_menu(ui);
+                ui.label(egui::RichText::new("MIDI out").color(DIM));
                 let label = match &self.port {
                     PortChoice::Off => "Off".to_string(),
                     PortChoice::Virtual => "Session Drummer Out (virtual)".to_string(),
                     PortChoice::Port(n) => n.clone(),
                 };
                 let mut choice = self.port.clone();
-                let r = egui::ComboBox::from_id_salt("port").width(220.0).selected_text(label).show_ui(ui, |ui| {
+                let r = egui::ComboBox::from_id_salt("port").width(90.0).truncate().selected_text(label).show_ui(ui, |ui| {
                     ui.selectable_value(&mut choice, PortChoice::Off, "Off");
                     if cfg!(unix) {
                         ui.selectable_value(&mut choice, PortChoice::Virtual, "Session Drummer Out (virtual)");
@@ -2662,6 +2695,24 @@ impl App {
             "MIDI out: to the host (channel 10)".to_string()
         } else {
             self.engine.midi_status.lock().unwrap().clone()
+        };
+        // the pads: which kit is connected and what it last played
+        let midi = {
+            let sh = self.engine.shared.lock().unwrap();
+            match (&sh.pads.connected, sh.pads.last) {
+                (Some(n), last) => {
+                    // show hits as they come, also while the song is stopped
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+                    let n = n.split(':').next().unwrap_or(n);
+                    let hit = match last {
+                        Some((_, Some(p))) => format!("last pad: {}", p.label()),
+                        Some((note, None)) => format!("last pad sent note {note}, which has no drum here"),
+                        None => "hit a pad to play".into(),
+                    };
+                    format!("{n} connected, {hit}    ·    {midi}")
+                }
+                _ => midi,
+            }
         };
         let msg = if self.status.is_empty() { midi } else { format!("{}    ·    {}", self.status, midi) };
         ui.label(egui::RichText::new(msg).small().color(DIM));

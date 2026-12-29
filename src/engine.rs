@@ -59,6 +59,8 @@ impl Engine {
             });
         } else {
             shared.lock().unwrap().audio_ok = true;
+            let sh = shared.clone();
+            std::thread::spawn(move || pads_thread(sh));
         }
         Engine { shared, midi: tx, midi_status, _stream: stream }
     }
@@ -104,6 +106,57 @@ fn send(tx: &Sender<MidiMsg>, o: Out) {
         Out::Note(n, v) => MidiMsg::Note(n, v),
         Out::AllOff => MidiMsg::AllOff,
     });
+}
+
+/// Does this MIDI input look like an electronic drum kit?
+fn is_drum_kit(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["alesis", "nitro", "drum", "roland td", "td-", "dtx", "millenium", "simmons", "mps-", "strata"].iter().any(|k| n.contains(k))
+}
+
+/// Keeps the chosen electronic kit connected, also when it's plugged in late
+/// or unplugged and back.
+fn pads_thread(shared: Arc<Mutex<Shared>>) {
+    use crate::player::PadChoice;
+    let mut conn: Option<(String, midir::MidiInputConnection<()>)> = None;
+    loop {
+        if let Ok(mut input) = midir::MidiInput::new("Session Drummer pads") {
+            input.ignore(midir::Ignore::All);
+            let ports: Vec<_> = input
+                .ports()
+                .into_iter()
+                .filter_map(|p| input.port_name(&p).ok().map(|n| (n, p)))
+                .filter(|(n, _)| !n.contains("Session Drummer") && !n.contains("Midi Through"))
+                .collect();
+            let choice = {
+                let mut sh = shared.lock().unwrap();
+                sh.pads.inputs = ports.iter().map(|p| p.0.clone()).collect();
+                sh.pads.choice.clone()
+            };
+            let want = match &choice {
+                PadChoice::Off => None,
+                PadChoice::Auto => ports.iter().find(|p| is_drum_kit(&p.0)),
+                PadChoice::Port(n) => ports.iter().find(|p| &p.0 == n),
+            };
+            if conn.as_ref().map(|c| &c.0) != want.map(|w| &w.0) {
+                conn = None; // closes the old one first
+                if let Some((name, port)) = want {
+                    let sh = shared.clone();
+                    let play = move |_: u64, msg: &[u8], _: &mut ()| {
+                        if let Ok(mut sh) = sh.lock() {
+                            sh.pads.midi(msg);
+                        }
+                    };
+                    match input.connect(port, "Session Drummer pads in", play, ()) {
+                        Ok(c) => conn = Some((name.clone(), c)),
+                        Err(e) => eprintln!("pads: {name}: {e}"),
+                    }
+                }
+                shared.lock().unwrap().pads.connected = conn.as_ref().map(|c| c.0.clone());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+    }
 }
 
 pub fn list_ports() -> Vec<String> {
@@ -200,5 +253,33 @@ fn midi_thread(rx: Receiver<MidiMsg>, status: Arc<Mutex<String>>) {
                 }
             });
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A real MIDI connection, from a made-up kit to the drums. Needs the
+    /// system's MIDI service, so it's run by hand (`--ignored`).
+    #[test]
+    #[ignore]
+    fn a_connected_kit_reaches_the_drums() {
+        use midir::os::unix::VirtualOutput;
+        let mut kit = midir::MidiOutput::new("Fake Kit").unwrap().create_virtual("Fake Kit").unwrap();
+        let shared = Arc::new(Mutex::new(Shared::new()));
+        let sh = shared.clone();
+        std::thread::sleep(Duration::from_millis(200));
+        let name = {
+            let i = midir::MidiInput::new("Session Drummer test").unwrap();
+            i.ports().iter().filter_map(|p| i.port_name(p).ok()).find(|n| n.contains("Fake Kit")).unwrap()
+        };
+        shared.lock().unwrap().pads.choice = crate::player::PadChoice::Port(name.clone());
+        std::thread::spawn(move || pads_thread(sh));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(shared.lock().unwrap().pads.connected, Some(name));
+        kit.send(&[0x99, 36, 101]).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(shared.lock().unwrap().pads.hits, [(crate::groove::Piece::Kick, 101)]);
     }
 }

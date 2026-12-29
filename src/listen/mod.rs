@@ -20,6 +20,13 @@ pub const LATENCY: f32 = -0.069;
 pub const LAMBDA: f32 = 0.12;
 /// Waveform overview points kept for the timeline.
 const PEAKS: usize = 1600;
+/// How far the bass, rather than the accents of the whole band, decides the
+/// kick; how strong a step must be against the bar's strongest; most kicks a bar.
+const KICK_BASS: f32 = 0.65;
+const KICK_REL: f32 = 0.45;
+const KICK_MAX: usize = 5;
+/// A beat this far below its section (dB) is a stop.
+const REST_DB: f32 = 20.0;
 
 /// What was heard in a recording. Saved with the song, so the timeline can
 /// show it and boundaries can be re-sliced after edits.
@@ -37,8 +44,15 @@ pub struct Heard {
     pub beats_per_bar: u8,
     /// Start of each heard bar (seconds into the file), plus the end of the last.
     pub bar_times: Vec<f32>,
-    /// Bass onsets per heard bar: bit s = step s of the bar.
+    /// The kick this song asks for, per heard bar (from its bass and accents):
+    /// bit s = step s of the bar.
     pub follow: Vec<u32>,
+    /// How much louder or softer each bar is than its section (dB).
+    #[serde(default)]
+    pub level: Vec<f32>,
+    /// Beats where the band stops, per heard bar: bit b = beat b.
+    #[serde(default)]
+    pub rests: Vec<u8>,
     /// Bars that end a phrase inside a section (the drummer may fill there).
     pub phrase_end: Vec<bool>,
     pub sections: Vec<HeardSection>,
@@ -57,6 +71,9 @@ pub struct HeardSection {
     /// 0..1 across the song: how loud, and how many onsets per bar.
     pub energy: f32,
     pub density: f32,
+    /// Strokes per bar that carry the part (4, 8 or 16); 0 = not measured.
+    #[serde(default)]
+    pub pulse: u8,
 }
 
 impl Heard {
@@ -66,6 +83,34 @@ impl Heard {
 
     pub fn meter(&self) -> Meter {
         if self.beats_per_bar == 3 { Meter::Three } else { Meter::Four }
+    }
+
+    /// Evenly spaced bars (played to a click), so one tempo fits the song.
+    pub fn steady(&self) -> bool {
+        let n = self.bars();
+        if n < 2 {
+            return true;
+        }
+        let bar = (self.bar_times[n] - self.bar_times[0]) / n as f32;
+        self.bar_times.iter().enumerate().all(|(i, t)| (t - self.bar_times[0] - i as f32 * bar).abs() < 0.015)
+    }
+
+    /// Bar line of every heard bar as (tick, seconds): the drummer's clock
+    /// while playing along, so the drums stay with a band that drifts.
+    pub fn grid(&self) -> Vec<(f64, f64)> {
+        let bar = self.meter().bar_ticks() as f64;
+        self.bar_times.iter().enumerate().map(|(i, &t)| (i as f64 * bar, t as f64)).collect()
+    }
+
+    /// The tempo of each bar (tick, bpm), for a MIDI file that lines up with
+    /// the recording. Empty when one tempo fits, or when a DAW set the bars.
+    pub fn tempo_map(&self) -> Vec<(u32, f32)> {
+        if self.live || self.steady() {
+            return Vec::new();
+        }
+        let m = self.meter();
+        let quarters = m.bar_ticks() as f32 / crate::groove::PPQ as f32;
+        self.bar_times.windows(2).enumerate().map(|(i, w)| (i as u32 * m.bar_ticks(), 60.0 * quarters / (w[1] - w[0]).max(0.05))).collect()
     }
 
     pub fn bars(&self) -> usize {
@@ -100,7 +145,7 @@ pub fn analyse_mono(x: &[f32], tempo: Option<f32>) -> Result<Heard, String> {
     let fr = onset::frames(x);
     let env = onset::envelope(&fr.flux);
     let low = onset::envelope(&fr.flux_low);
-    let b = beat::beats(&env, tempo.map(|t| 60.0 * FPS / t.clamp(30.0, 300.0)));
+    let b = beat::beats(&env, &fr.rms, tempo.map(|t| 60.0 * FPS / t.clamp(30.0, 300.0)));
     if b.frames.len() < 8 {
         return Err("Couldn't hear a steady beat in that file".into());
     }
@@ -167,31 +212,61 @@ pub fn analyse_bars(x: &[f32], fr: &onset::Frames, edges: &[f32], m: usize) -> R
         }
     }
     let seg_mean = |v: &dyn Fn(usize) -> f32, s: &structure::Segment| (s.start..s.start + s.bars).map(v).sum::<f32>() / s.bars as f32;
-    let loud: Vec<f32> = segs.iter().map(|s| seg_mean(&|i| bar_db[i], s)).collect();
+    // averaged as energy: a silent bar (a stop) barely lowers its section
+    let loud: Vec<f32> = segs.iter().map(|s| 10.0 * (seg_mean(&|i| 10f32.powf(bar_db[i] / 10.0), s) + 1e-10).log10()).collect();
     let busy: Vec<f32> = segs.iter().map(|s| seg_mean(&|i| bar_hits[i] as f32, s)).collect();
     let names = structure::names(&segs, &loud);
     // a song that hardly changes level keeps everything mid-way
     let loud_range = loud.iter().cloned().fold(f32::MIN, f32::max) - loud.iter().cloned().fold(f32::MAX, f32::min);
     let energy = if loud_range < 3.0 { vec![0.5; loud.len()] } else { spread(&loud) };
-    let density = spread(&busy);
+    // likewise one that is about as busy all through
+    let (least, most) = busy.iter().fold((f32::MAX, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
+    let density = if most - least < 0.25 * most { vec![0.5; busy.len()] } else { spread(&busy) };
 
-    // bass onsets → the step grid of each bar
+    // the kick: bass onsets and accents on the step grid of each bar
     let steps = if m == 3 { Meter::Three.steps() } else { Meter::Four.steps() };
     let lows = onset::pick(&low, 0.5, 1.0);
-    let mut strengths: Vec<f32> = lows.iter().map(|o| o.1).collect();
-    strengths.sort_by(f32::total_cmp);
-    let floor = strengths.get(strengths.len() * 9 / 10).copied().unwrap_or(0.0) * 0.4;
-    let mut follow = vec![0u32; nbars];
-    for &(t, v) in &lows {
-        if v < floor {
-            continue;
+    let (low_grid, full_grid) = (on_grid(&lows, &edges, steps), on_grid(&hits, &edges, steps));
+    let follow = kick_part(&low_grid, &full_grid, &segs, m);
+    // the pulse: does the band move in quarters, 8ths or 16ths?
+    let pulse: Vec<u8> = segs
+        .iter()
+        .map(|s| {
+            let per_bar = |on: &dyn Fn(usize) -> bool| {
+                (s.start..s.start + s.bars).map(|b| (0..steps).filter(|&i| on(i) && full_grid[b][i] > 0.2).count()).sum::<usize>() as f32 / s.bars as f32
+            };
+            if m != 4 {
+                0
+            } else if per_bar(&|i| i % 2 == 1) >= 3.0 {
+                16
+            } else if per_bar(&|i| i % 4 == 2) >= 1.0 {
+                8
+            } else {
+                4
+            }
+        })
+        .collect();
+    // each bar against its section, and the beats where the band drops out
+    let mut level = vec![0.0f32; nbars];
+    let mut rests = vec![0u8; nbars];
+    for (s, &l) in segs.iter().zip(&loud) {
+        for b in s.start..s.start + s.bars {
+            level[b] = (bar_db[b] - l).clamp(-6.0, 6.0);
+            for q in 0..m {
+                let at = |q: usize| edges[b] + (edges[b + 1] - edges[b]) * q as f32 / m as f32;
+                // frames wholly inside the beat (a frame is as long as WIN,
+                // and an onset shows up LATENCY before its own frame)
+                let late = -LATENCY * FPS;
+                let (a, z) = ((at(q) + late).ceil() as usize + 1, (at(q + 1) + late - onset::WIN as f32 / onset::HOP as f32) as usize);
+                let z = z.min(fr.len());
+                if a < z {
+                    let p = fr.rms[a..z].iter().map(|r| r * r).sum::<f32>() / (z - a) as f32;
+                    if 10.0 * (p + 1e-10).log10() < l - REST_DB {
+                        rests[b] |= 1 << q;
+                    }
+                }
+            }
         }
-        let t = t as f32;
-        // a hit a hair before the bar line is the next bar's downbeat
-        let Some(k) = bar_of(t + 0.5 * (edges[1] - edges[0]) / steps as f32) else { continue };
-        let pos = (t - edges[k]) / (edges[k + 1] - edges[k]) * steps as f32;
-        let s = (pos.round().max(0.0) as usize).min(steps - 1);
-        follow[k] |= 1 << s;
     }
 
     // phrase ends: clear phrase-scale changes on 4-bar lines inside a section
@@ -223,16 +298,89 @@ pub fn analyse_bars(x: &[f32], fr: &onset::Frames, edges: &[f32], m: usize) -> R
         beats_per_bar: m as u8,
         bar_times: edges.iter().map(|&e| to_s(e)).collect(),
         follow,
+        level,
+        rests,
         phrase_end,
         sections: segs
             .iter()
             .zip(&names)
             .enumerate()
-            .map(|(i, (s, n))| HeardSection { name: n.to_string(), bars: s.bars as u32, energy: energy[i], density: density[i] })
+            .map(|(i, (s, n))| HeardSection { name: n.to_string(), bars: s.bars as u32, energy: energy[i], density: density[i], pulse: pulse[i] })
             .collect(),
         peaks,
         live: false,
     })
+}
+
+/// The hi-hat pattern of this drummer closest to the song's own pulse
+/// (`pulse` strokes a bar), or `var` when it's as close as any.
+fn hat_for(style: &Style, var: u8, pulse: u8) -> u8 {
+    if pulse == 0 {
+        return var;
+    }
+    let miss = |v: u8| {
+        let n = style.hats[v as usize % 5].bytes().take(16).filter(|&c| c != b'.').count() as i32;
+        (n - pulse as i32).abs()
+    };
+    (0..5).min_by_key(|&v| (miss(v), v != var, v)).filter(|&v| miss(v) < miss(var)).unwrap_or(var)
+}
+
+/// Each onset on its bar's step grid: [bar][step] = strength (0..1 against
+/// the song's strong ones).
+fn on_grid(onsets: &[(usize, f32)], edges: &[f32], steps: usize) -> Vec<Vec<f32>> {
+    let nbars = edges.len() - 1;
+    let mut v: Vec<f32> = onsets.iter().map(|o| o.1).collect();
+    v.sort_by(f32::total_cmp);
+    let top = v.get(v.len() * 9 / 10).copied().unwrap_or(1.0).max(1e-6);
+    let mut g = vec![vec![0.0f32; steps]; nbars];
+    for &(t, s) in onsets {
+        let t = t as f32;
+        // a hit a hair before the bar line is the next bar's downbeat
+        let ahead = 0.5 * (edges[1] - edges[0]) / steps as f32;
+        let Some(k) = edges.partition_point(|&e| e <= t + ahead).checked_sub(1).filter(|&k| k < nbars) else { continue };
+        let pos = (t - edges[k]) / (edges[k + 1] - edges[k]) * steps as f32;
+        let c = &mut g[k][(pos.round().max(0.0) as usize).min(steps - 1)];
+        *c = c.max((s / top).min(1.0));
+    }
+    g
+}
+
+/// The kick a drummer would play to this part. The song's bass notes and
+/// accents vote for each step, helped by what the section keeps repeating (so
+/// one stray onset doesn't move the beat); the backbeat is left to the snare
+/// unless the band really leans on it.
+fn kick_part(low: &[Vec<f32>], full: &[Vec<f32>], segs: &[structure::Segment], m: usize) -> Vec<u32> {
+    let steps = low.first().map_or(16, |b| b.len());
+    // no bass in the recording (a lone guitar or voice): go by the accents
+    let sum = |g: &[Vec<f32>]| g.iter().flatten().filter(|v| **v > 0.4).count() as f32 / g.len().max(1) as f32;
+    let wl = if sum(low) >= 1.0 { KICK_BASS } else { 0.3 };
+    let vote: Vec<Vec<f32>> = low.iter().zip(full).map(|(l, f)| l.iter().zip(f).map(|(l, f)| wl * l + (1.0 - wl) * f).collect()).collect();
+    let mut out = vec![0u32; low.len()];
+    for s in segs {
+        let bars = s.start..s.start + s.bars;
+        let mean = |st: usize, odd: Option<usize>| {
+            let v: Vec<f32> = bars.clone().filter(|b| odd.is_none_or(|o| (b - s.start) % 2 == o)).map(|b| vote[b][st]).collect();
+            v.iter().sum::<f32>() / v.len().max(1) as f32
+        };
+        for b in bars.clone() {
+            let score: Vec<f32> = (0..steps)
+                .map(|st| {
+                    // two-bar figures: this bar's half of the figure counts too
+                    let home = 0.5 * mean(st, None) + 0.5 * mean(st, Some((b - s.start) % 2));
+                    let backbeat = m == 4 && (st == 4 || st == 12);
+                    0.45 * vote[b][st] + 0.55 * home + if st == 0 { 0.12 } else { 0.0 }
+                        - if backbeat { 0.3 } else if st % 2 == 1 { 0.05 } else { 0.0 }
+                })
+                .collect();
+            let top = score.iter().cloned().fold(0.0, f32::max);
+            let mut order: Vec<usize> = (0..steps).filter(|&i| score[i] > (KICK_REL * top).max(0.15)).collect();
+            order.sort_by(|&a, &b| score[b].total_cmp(&score[a]));
+            for &i in order.iter().take(KICK_MAX) {
+                out[b] |= 1 << i;
+            }
+        }
+    }
+    out
 }
 
 /// The drummer's song for what was heard: one section per heard part, with
@@ -252,6 +400,9 @@ pub fn to_sections(h: &Heard, style: &Style) -> Vec<Section> {
                 perf.perc.on = true;
             }
             perf.crash_entry = i > 0;
+            // play to the song: its kick, its dynamics, its stops
+            perf.follow_rhythm = true;
+            perf.hihat.var = hat_for(style, perf.hihat.var, hs.pulse);
             Section {
                 name: hs.name.clone(),
                 bars: hs.bars.max(1),
@@ -261,6 +412,8 @@ pub fn to_sections(h: &Heard, style: &Style) -> Vec<Section> {
                 edits: Vec::new(),
                 follow: Vec::new(),
                 phrase_ends: Vec::new(),
+                level: Vec::new(),
+                rests: Vec::new(),
             }
         })
         .collect();
@@ -268,7 +421,7 @@ pub fn to_sections(h: &Heard, style: &Style) -> Vec<Section> {
     out
 }
 
-/// Hand each section the heard bass onsets and phrase ends of the song bars
+/// Hand each section the heard kick, dynamics, stops and phrase ends of the song bars
 /// it covers. Run after the sections' lengths change (dragged boundaries).
 pub fn reslice(h: &Heard, sections: &mut [Section]) {
     let mut at = 0usize;
@@ -276,6 +429,9 @@ pub fn reslice(h: &Heard, sections: &mut [Section]) {
         let n = s.bars as usize;
         let range = at.min(h.follow.len())..(at + n).min(h.follow.len());
         s.follow = h.follow[range.clone()].to_vec();
+        let part = |v: usize| range.start.min(v)..range.end.min(v);
+        s.level = h.level[part(h.level.len())].to_vec();
+        s.rests = h.rests[part(h.rests.len())].to_vec();
         s.phrase_ends = h.phrase_end[range].iter().enumerate().filter(|(_, e)| **e).map(|(j, _)| j as u32).collect();
         at += n;
     }
@@ -403,10 +559,12 @@ mod tests {
             beats_per_bar: 4,
             bar_times: (0..=6).map(|i| i as f32).collect(),
             follow: vec![1, 2, 3, 4, 5, 6],
+            level: Vec::new(),
+            rests: Vec::new(),
             phrase_end: vec![false, true, false, false, false, false],
             sections: vec![
-                HeardSection { name: "Verse".into(), bars: 4, energy: 0.2, density: 0.5 },
-                HeardSection { name: "Chorus".into(), bars: 2, energy: 1.0, density: 0.5 },
+                HeardSection { name: "Verse".into(), bars: 4, energy: 0.2, density: 0.5, pulse: 0 },
+                HeardSection { name: "Chorus".into(), bars: 2, energy: 1.0, density: 0.5, pulse: 0 },
             ],
             peaks: Vec::new(),
             live: false,
@@ -422,5 +580,109 @@ mod tests {
         reslice(&h, &mut secs);
         assert_eq!(secs[0].follow, vec![1, 2, 3]);
         assert_eq!(secs[1].follow, vec![4, 5, 6]);
+    }
+
+    /// A phone recording: hiss and handling noise before the band starts.
+    #[test]
+    fn noise_before_the_song_does_not_move_the_bar_lines() {
+        let bpm = 122.0;
+        let song = band(bpm, &[(1, 16, 0.6)], &[0, 6, 8]);
+        let lead = (2.13 * SR) as usize;
+        let mut seed = 9u32;
+        let mut x: Vec<f32> = (0..lead)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let hiss = (seed >> 16) as f32 / 65536.0 - 0.5;
+                // a few soft bumps, off the beat
+                hiss * if i % 7000 < 900 { 0.014 } else { 0.002 }
+            })
+            .collect();
+        x.extend_from_slice(&song);
+        let h = analyse_mono(&x, None).unwrap();
+        let bar = 240.0 / bpm;
+        let first = 2.13 + 0.5;
+        assert!((h.first_downbeat() - first).abs() < 0.05, "first bar at {:.2}, the band starts at {first:.2}", h.first_downbeat());
+        for (i, t) in h.bar_times.iter().enumerate().take(16) {
+            assert!((t - first - i as f32 * bar).abs() < 0.03, "bar {i} is {:.0} ms off", (t - first - i as f32 * bar) * 1000.0);
+        }
+    }
+
+    /// Not played to a click: the bar lines follow the player.
+    #[test]
+    fn bar_lines_follow_a_player_who_speeds_up() {
+        let (mut times, mut t) = (Vec::new(), 0.6f32);
+        for i in 0..128 {
+            times.push(t);
+            t += 60.0 / (104.0 + 10.0 * i as f32 / 128.0);
+        }
+        let x = hits(&times, t + 1.0, |i| if i % 4 == 0 { 0.8 } else { 0.35 }, |i| if i % 4 == 0 { 60.0 } else { 900.0 });
+        let h = analyse_mono(&x, None).unwrap();
+        assert!(!h.steady());
+        for k in 0..30 {
+            let got = h.bar_times.iter().map(|b| (b - times[4 * k]).abs()).fold(9.0, f32::min);
+            assert!(got < 0.035, "bar {k} is {:.0} ms off", got * 1000.0);
+        }
+    }
+
+    /// The whole point: another song gives another drum part, and the kick
+    /// lands with that song.
+    #[test]
+    fn the_drums_come_from_the_song() {
+        use crate::groove::{render_song_at, Piece, PPQ, STYLES};
+        let st = STYLES.iter().find(|s| s.drummer == "Iris").unwrap();
+        let bar = 240.0 / 118.0;
+        for bass in [vec![0usize, 6, 8], vec![0, 3, 10], vec![0, 7, 10, 14]] {
+            let h = analyse_mono(&band(118.0, &[(1, 16, 0.6)], &bass), None).unwrap();
+            let mut secs = to_sections(&h, st);
+            secs.iter_mut().for_each(|s| s.perf.fills = 0.0);
+            // in seconds, so it doesn't matter which beat it counts as one
+            let kicks: Vec<f32> = render_song_at(st, &secs, h.tempo)
+                .iter()
+                .filter(|e| e.piece == Piece::Kick)
+                .map(|e| h.first_downbeat() + e.tick as f32 / PPQ as f32 * 60.0 / h.tempo)
+                .collect();
+            let notes: Vec<f32> = (0..16).flat_map(|b| bass.iter().map(move |&s| 0.5 + (b as f32 + s as f32 / 16.0) * bar)).collect();
+            let near = |t: f32, v: &[f32]| v.iter().any(|x| (x - t).abs() < 0.05);
+            let with = kicks.iter().filter(|&&k| near(k, &notes)).count() as f32 / kicks.len() as f32;
+            let caught = notes.iter().filter(|&&n| near(n, &kicks)).count() as f32 / notes.len() as f32;
+            assert!(with > 0.85 && caught > 0.7, "bass {bass:?}: {with:.2} of the kicks are with the bass, {caught:.2} of its notes get one");
+        }
+    }
+
+    /// Where the band stops, the drummer stops; where it digs in, so does he.
+    #[test]
+    fn the_drums_stop_and_swell_with_the_band() {
+        use crate::groove::{render_song_at, STYLES};
+        let bar = 240.0 / 120.0;
+        let mut x = band(120.0, &[(1, 16, 0.6)], &[0, 6, 8]);
+        // bar 7 (from 0) is silent, bars 10-13 are louder
+        let at = |b: f32| ((0.5 + b * bar) * SR) as usize;
+        x[at(7.0)..at(8.0)].iter_mut().for_each(|v| *v = 0.0);
+        x[at(10.0)..at(14.0)].iter_mut().for_each(|v| *v *= 1.5);
+        let h = analyse_mono(&x, None).unwrap();
+        let st = &STYLES[0];
+        let mut secs = to_sections(&h, st);
+        secs.iter_mut().for_each(|s| s.perf.fills = 0.0);
+        let evs = render_song_at(st, &secs, h.tempo);
+        // hits well inside each bar of the band, in seconds
+        let in_bar = |b: u32| {
+            let (t0, t1) = (0.5 + b as f32 * bar + 0.08, 0.5 + (b + 1) as f32 * bar - 0.08);
+            evs.iter()
+                .filter(|e| (t0..t1).contains(&(h.first_downbeat() + e.tick as f32 / crate::groove::PPQ as f32 * 60.0 / h.tempo)))
+                .collect::<Vec<_>>()
+        };
+        assert!(in_bar(6).len() > 6, "{} hits while the band plays", in_bar(6).len());
+        assert!(in_bar(7).len() <= 1, "{} hits while the band is silent (rests {:?})", in_bar(7).len(), h.rests);
+        // the same performance without the swell, bar by bar
+        let mut flat = secs.clone();
+        flat.iter_mut().for_each(|s| s.level.clear());
+        let flat = render_song_at(st, &flat, h.tempo);
+        assert_eq!(flat.len(), evs.len());
+        let gain = |r: std::ops::Range<u32>| {
+            let hits: Vec<_> = r.flat_map(in_bar).collect();
+            let was: f32 = hits.iter().map(|e| flat.iter().find(|f| f.tick == e.tick && f.piece == e.piece).unwrap().vel as f32).sum();
+            hits.iter().map(|e| e.vel as f32).sum::<f32>() / was
+        };
+        assert!(gain(11..13) > gain(1..5) * 1.06, "louder bars x{:.2}, others x{:.2}", gain(11..13), gain(1..5));
     }
 }

@@ -144,7 +144,9 @@ fn decode_raw(src: Box<dyn symphonia::core::io::MediaSource>, ext: &str, mix: Op
     let mut format = probed.format;
     let track = format.default_track()?;
     let tid = track.id;
-    let sr = track.codec_params.sample_rate? as f32;
+    let mut sr = track.codec_params.sample_rate? as f32;
+    let time_base = track.codec_params.time_base;
+    let mut ticks = 0u64;
     let mut dec = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).ok()?;
     let max_frames = (max_secs * sr) as usize;
     let mut data: Vec<f32> = Vec::new();
@@ -155,6 +157,7 @@ fn decode_raw(src: Box<dyn symphonia::core::io::MediaSource>, ext: &str, mix: Op
             continue;
         }
         let Ok(decoded) = dec.decode(&packet) else { continue };
+        ticks += packet.dur();
         let spec = *decoded.spec();
         let ch = spec.channels.count().max(1);
         let b = buf.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
@@ -173,6 +176,16 @@ fn decode_raw(src: Box<dyn symphonia::core::io::MediaSource>, ext: &str, mix: Op
             };
             data.push(l);
             data.push(r);
+        }
+    }
+    // HE-AAC (phone recordings): only the core is decoded, at half the rate the
+    // file states. The packets' own lengths tell; believing the file would play
+    // the song at double speed.
+    if let Some(tb) = time_base {
+        let secs = ticks as f64 * tb.numer as f64 / tb.denom as f64;
+        let ratio = (data.len() / 2) as f64 / (secs * sr as f64).max(1.0);
+        if (0.49..0.51).contains(&ratio) {
+            sr *= 0.5;
         }
     }
     data.truncate(max_frames * 2);

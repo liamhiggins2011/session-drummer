@@ -15,12 +15,21 @@ fn vlq(out: &mut Vec<u8>, mut v: u32) {
     out.extend_from_slice(&buf[i..]);
 }
 
-pub fn write(events: &[Ev], range: (u32, u32), tempo: f32, name: &str, meters: &[(u32, Meter)], map: &DrumMap) -> Vec<u8> {
+pub fn write(events: &[Ev], range: (u32, u32), tempo: f32, name: &str, meters: &[(u32, Meter)], map: &DrumMap, tempos: &[(u32, f32)]) -> Vec<u8> {
+    let tempo_event = |bpm: f32| {
+        let us = (60_000_000.0 / bpm.max(4.0)) as u32;
+        vec![0xFF, 0x51, 0x03, (us >> 16) as u8, (us >> 8) as u8, us as u8]
+    };
+    // the tempo where the range starts, then every change inside it
+    let tempo = tempos.iter().rev().find(|t| t.0 <= range.0).map_or(tempo, |t| t.1);
     // (tick, order, bytes)  order: time signatures, then note-offs, then note-ons at the same tick
     let mut msgs: Vec<(u32, u8, Vec<u8>)> = Vec::new();
     for &(t, m) in meters.iter().filter(|m| m.0 > 0) {
         let (num, den) = m.midi();
         msgs.push((t, 0, vec![0xFF, 0x58, 0x04, num, den, m.midi_click(), 8]));
+    }
+    for &(t, bpm) in tempos.iter().filter(|t| t.0 > range.0 && t.0 < range.1) {
+        msgs.push((t - range.0, 0, tempo_event(bpm)));
     }
     let inside: Vec<&Ev> = events.iter().filter(|e| e.tick >= range.0 && e.tick < range.1).collect();
     for (i, e) in inside.iter().enumerate() {
@@ -41,8 +50,8 @@ pub fn write(events: &[Ev], range: (u32, u32), tempo: f32, name: &str, meters: &
     vlq(&mut trk, name.len() as u32);
     trk.extend_from_slice(name.as_bytes());
     // tempo
-    let us = (60_000_000.0 / tempo.max(1.0)) as u32;
-    trk.extend_from_slice(&[0x00, 0xFF, 0x51, 0x03, (us >> 16) as u8, (us >> 8) as u8, us as u8]);
+    trk.push(0x00);
+    trk.extend_from_slice(&tempo_event(tempo));
     // time signature at the start
     let m0 = meters.first().map(|m| m.1).unwrap_or_default();
     let (num, den) = m0.midi();
@@ -79,7 +88,7 @@ mod tests {
     fn same_drum_notes_never_overlap() {
         let ev = |tick, vel| Ev { tick, piece: Piece::Snare, vel, sec: 0 };
         let evs = [ev(974, 40), ev(1000, 110), ev(1030, 90)];
-        let bytes = write(&evs, (0, 1920), 120.0, "t", &[(0, Meter::Four)], &crate::groove::gm_map());
+        let bytes = write(&evs, (0, 1920), 120.0, "t", &[(0, Meter::Four)], &crate::groove::gm_map(), &[]);
         // walk the track, tracking which notes are held
         let mut i = 22;
         let mut held = 0i32;
@@ -97,13 +106,26 @@ mod tests {
         assert_eq!((ons, held), (3, 0));
     }
 
+    /// A song played without a click carries its tempo changes.
+    #[test]
+    fn tempo_changes_are_written() {
+        let tempos = [(0, 120.0), (1920, 100.0), (3840, 125.0)];
+        let count = |range| {
+            let b = write(&[], range, 90.0, "t", &[(0, Meter::Four)], &crate::groove::gm_map(), &tempos);
+            b.windows(3).enumerate().filter(|(_, w)| *w == [0xFF, 0x51, 0x03]).map(|(i, _)| u32::from_be_bytes([0, b[i + 3], b[i + 4], b[i + 5]])).collect::<Vec<_>>()
+        };
+        assert_eq!(count((0, 5760)), [500_000, 600_000, 480_000]);
+        // one section from the middle starts at its own tempo
+        assert_eq!(count((1920, 3840)), [600_000]);
+    }
+
     /// A drum map moves the notes in the saved file too.
     #[test]
     fn drum_map_moves_notes() {
         let mut map = crate::groove::gm_map();
         map[Piece::Snare.idx()] = 40;
         let evs = [Ev { tick: 0, piece: Piece::Snare, vel: 100, sec: 0 }];
-        let bytes = write(&evs, (0, 1920), 120.0, "t", &[(0, Meter::Four)], &map);
+        let bytes = write(&evs, (0, 1920), 120.0, "t", &[(0, Meter::Four)], &map, &[]);
         assert!(bytes.windows(3).any(|w| w == [0x99, 40, 100]), "snare not on note 40");
         assert!(!bytes.windows(2).any(|w| w == [0x99, 38]), "still on 38");
     }

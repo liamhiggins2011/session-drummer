@@ -26,6 +26,8 @@ pub struct Beats {
     pub drift: f32,
     /// Double or half the tempo, when the song sounds nearly as much like that.
     pub alt_tempo: Option<f32>,
+    /// Played to a click: the beats are evenly spaced all through.
+    pub steady: bool,
 }
 
 fn autocorr(env: &[f32], lag: usize) -> f32 {
@@ -53,7 +55,7 @@ pub fn period_and_alt(env: &[f32]) -> (f32, Option<f32>) {
     let sm: Vec<f32> = (0..env.len())
         .map(|t| (0..5).map(|j| k[j] * env.get((t + j).wrapping_sub(2)).copied().unwrap_or(0.0)).sum::<f32>() / 16.0)
         .collect();
-    let r: Vec<f32> = (0..=2 * hi + 2).map(|l| autocorr(&sm, l)).collect();
+    let r: Vec<f32> = (0..=(2 * hi + 2).max(9 * hi / 2)).map(|l| autocorr(&sm, l)).collect();
     let score = |l: usize| -> f32 {
         let w = (-0.5 * ((l as f32 / l0).log2() / PRIOR_OCT).powi(2)).exp();
         // the beat and its double both line up on a real tempo
@@ -74,6 +76,14 @@ pub fn period_and_alt(env: &[f32]) -> (f32, Option<f32>) {
         eprintln!("tempo {:.1} (score {:.3}); half/double: {:?}", 60.0 * FPS / best as f32, score(best),
             [near(best as f32 * 2.0), near(best as f32 / 2.0)].map(|l| l.map(|l| (60.0 * FPS / l as f32, score(l)))));
     }
+    // whole frames are far apart at quick tempos (144 or 152 bpm): the beat's
+    // multiples, up to two bars on, tell the tempo in between
+    let at = |l: f32| {
+        let i = l as usize;
+        r.get(i + 1).map_or(0.0, |b| r[i] + (b - r[i]) * (l - i as f32))
+    };
+    let fine = |p: f32| [1.0f32, 2.0, 3.0, 4.0, 8.0].iter().map(|k| at(k * p)).sum::<f32>();
+    let near_best = (-60..=60).map(|i| best as f32 * (1.0 + i as f32 * 0.001)).max_by(|a, b| fine(*a).total_cmp(&fine(*b))).unwrap();
     // parabolic refinement of the peak
     let mut p = best as f32;
     if best > lo && best < hi {
@@ -82,6 +92,9 @@ pub fn period_and_alt(env: &[f32]) -> (f32, Option<f32>) {
         if d < 0.0 {
             p = best as f32 + 0.5 * (a - c) / d;
         }
+    }
+    if fine(near_best) > fine(p) {
+        p = near_best;
     }
     (p, alt.map(|l| l as f32))
 }
@@ -127,9 +140,66 @@ pub fn track(env: &[f32], p: f32) -> Vec<usize> {
     beats
 }
 
+/// The stretch of frames where the band plays: from the first to the last
+/// second with sound within 30 dB of the song's own level for a quarter of it.
+/// Hiss, bumps and count-off chatter around a phone recording fall outside.
+pub fn music_range(rms: &[f32]) -> (usize, usize) {
+    let w = FPS as usize;
+    if rms.len() <= w {
+        return (0, rms.len());
+    }
+    let mut sorted = rms.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let gate = sorted[(sorted.len() - 1) * 3 / 4] * 0.0316;
+    let on = |i: usize| rms[i..i + w].iter().filter(|&&r| r > gate).count() * 4 >= w;
+    let last = rms.len() - w;
+    let (Some(a), Some(z)) = ((0..=last).find(|&i| on(i)), (0..=last).rev().find(|&i| on(i))) else {
+        return (0, rms.len());
+    };
+    let first = (a..a + w).find(|&t| rms[t] > gate).unwrap_or(a);
+    let end = (z..z + w).rev().find(|&t| rms[t] > gate).map_or(z + w, |t| t + 1);
+    (first, end)
+}
+
+/// Beats without the tracker's frame-to-frame wobble. Played to a click they
+/// lie on one straight line; otherwise each beat is read off a line through
+/// its neighbours, which follows a player who speeds up or slows down.
+fn smooth_beats(b: &[f32]) -> (Vec<f32>, bool) {
+    let fit = |i0: f32, sigma: f32| -> f32 {
+        let (mut sw, mut sx, mut sy, mut sxx, mut sxy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for (i, &y) in b.iter().enumerate() {
+            let x = i as f64 - i0 as f64;
+            let w = (-0.5 * (x / sigma as f64).powi(2)).exp();
+            if w < 1e-4 {
+                continue;
+            }
+            let y = y as f64;
+            sw += w;
+            sx += w * x;
+            sy += w * y;
+            sxx += w * x * x;
+            sxy += w * x * y;
+        }
+        let d = sw * sxx - sx * sx;
+        if d.abs() < 1e-9 { b[i0 as usize] } else { ((sxx * sy - sx * sxy) / d) as f32 }
+    };
+    let line: Vec<f32> = (0..b.len()).map(|i| fit(i as f32, 1e6)).collect();
+    let mut off: Vec<f32> = b.iter().zip(&line).map(|(a, l)| (a - l).abs()).collect();
+    off.sort_by(f32::total_cmp);
+    // 9 of 10 beats within a frame and a half (35 ms) of the line: a click
+    if off.get(off.len() * 9 / 10).copied().unwrap_or(0.0) < 1.5 {
+        return (line, true);
+    }
+    ((0..b.len()).map(|i| fit(i as f32, 3.0)).collect(), false)
+}
+
 /// Track the beats, keep the stretch where music is playing, and measure the
 /// average tempo by least squares over all of them.
-pub fn beats(env: &[f32], force_period: Option<f32>) -> Beats {
+pub fn beats(env: &[f32], rms: &[f32], force_period: Option<f32>) -> Beats {
+    // only the music counts: noise before it would pull the first bars askew
+    let (from, to) = music_range(rms);
+    let env: Vec<f32> = env.iter().enumerate().map(|(t, &v)| if t >= from && t < to { v } else { 0.0 }).collect();
+    let env = &env[..];
     let (p, alt) = match force_period {
         Some(p) => (p, None),
         None => period_and_alt(env),
@@ -163,7 +233,8 @@ pub fn beats(env: &[f32], force_period: Option<f32>) -> Beats {
     }
     // the alternative is an exact octave of the measured tempo
     let alt_tempo = alt.map(|a| if a > p { tempo / 2.0 } else { tempo * 2.0 });
-    Beats { frames: kept, tempo, drift, alt_tempo }
+    let (frames, steady) = if kept.len() >= 8 { smooth_beats(&kept) } else { (kept, true) };
+    Beats { frames, tempo, drift, alt_tempo, steady }
 }
 
 /// Beats per bar (3 or 4) and the index of the first downbeat.
@@ -231,6 +302,21 @@ mod tests {
     use super::super::onset::{self, tests::hits};
     use super::*;
 
+    /// Room noise around a take (-34 dB, as on a real phone recording) is not music.
+    #[test]
+    fn noise_around_the_song_is_not_music() {
+        let mut rms = vec![0.0025f32; 100];
+        rms.extend(vec![0.12; 400]);
+        rms.extend(vec![0.0025; 60]);
+        // the phone is bumped before the band starts
+        rms[30..36].fill(0.012);
+        let (a, z) = music_range(&rms);
+        assert!((98..=102).contains(&a) && (498..=522).contains(&z), "{a}..{z}");
+        // a quiet verse still is
+        rms.splice(100..200, vec![0.012; 100]);
+        assert!((98..=102).contains(&music_range(&rms).0));
+    }
+
     fn click(bpm: f32, beats_per_bar: usize, bars: usize, start: f32) -> Vec<f32> {
         let n = beats_per_bar * bars;
         let times: Vec<f32> = (0..n).map(|i| start + i as f32 * 60.0 / bpm).collect();
@@ -242,7 +328,7 @@ mod tests {
     fn analyse(x: &[f32]) -> (Beats, usize, usize) {
         let fr = onset::frames(x);
         let env = onset::envelope(&fr.flux);
-        let b = beats(&env, None);
+        let b = beats(&env, &fr.rms, None);
         let low = onset::envelope(&fr.flux_low);
         let (m, ph) = meter_and_downbeat(&fr, &low, &b.frames);
         (b, m, ph)

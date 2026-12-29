@@ -286,7 +286,7 @@ mod tests {
                 apply_preset(&mut perf, &st.presets[i]);
                 perf.loudness = if i == 0 { perf.loudness.min(loud) } else { perf.loudness.max(loud) };
                 f(&mut perf);
-                Section { name: "Verse".into(), bars: 8, perf, seed: 11 + i as u64, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() }
+                Section { name: "Verse".into(), bars: 8, perf, seed: 11 + i as u64, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
             })
             .collect()
     }

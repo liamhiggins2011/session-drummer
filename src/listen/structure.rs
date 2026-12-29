@@ -236,8 +236,10 @@ pub fn names(segs: &[Segment], loud: &[f32]) -> Vec<&'static str> {
         .enumerate()
         .map(|(i, s)| match label(s.group) {
             Some(n) => n,
+            // a long part isn't an intro or an outro
+            None if i == 0 && s.bars > 8 => "Verse",
             None if i == 0 => "Intro",
-            None if i == last => "Outro",
+            None if i == last && s.bars <= 8 => "Outro",
             None => "Bridge",
         })
         .collect()

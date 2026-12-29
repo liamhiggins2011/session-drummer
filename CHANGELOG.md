@@ -3,6 +3,18 @@
 ## 0.12.0 — unreleased
 
 ### New
+- **The drummer plays to your song.** After listening, the kick follows the
+  song's bass and accents, the hi-hat takes the song's pulse, and the drummer
+  gets louder, softer and stops with the band. Before, only the tempo,
+  sections and overall loudness came from the song; the beat itself was the
+  same for any song unless "Follow rhythm" was ticked. That box is now
+  "Play to the song" and starts ticked.
+- **Play your own electronic drum kit** (standalone app). Plug it in and its
+  pads play Session Drummer's drums, with or without a song running. "My kit"
+  at the bottom of the window picks another one or turns it off.
+- **Songs played without a click.** The drums follow the recording's tempo bar
+  by bar, and a saved MIDI file carries the same tempo changes.
+- **Listen to M4A files** (phone recordings), MP4 and AAC.
 - **Preset library.** "More presets…" opens a hundred ways to play a section,
   in ten groups from verses to outros, with search and "Surprise me". They set
   every control, work with every drummer and can be tried while the song plays.
@@ -22,6 +34,11 @@
   fills" under Details turns the new playing on for the whole song.
 
 ### Fixed
+- **Drums up to a quarter of a second late against some recordings.** Room
+  noise before the band starts was counted as the first bar.
+- **Tempo a few bpm off at quick tempos** (145 heard for 148).
+- **Parts of an even song set to "very simple" and "very complex"** because of
+  tiny differences between them.
 - **Unreadable window when Windows or macOS is set to light mode.** The program
   mixed white buttons and near-black text into its dark window. It now stays dark.
 
