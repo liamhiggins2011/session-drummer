@@ -735,3 +735,44 @@ fn set_reaper_tempo(bpm: f32) {
         unsafe { set(std::ptr::null_mut(), bpm.clamp(40.0, 240.0) as f64, true) };
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    static REMOVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl<const KIND: u8> Drop for SessionDrummer<KIND> {
+    fn drop(&mut self) {
+        REMOVED.with(|n| n.set(n.get() + 1));
+    }
+}
+
+/// The editor used to keep its own instance alive, so a removed plug-in never
+/// went away (and crashed Windows hosts).
+#[test]
+fn a_removed_plugin_is_gone() {
+    use nih_plug::wrapper::{clap::Wrapper as Clap, vst3::Wrapper as Vst3};
+    drop(Vst3::<SessionDrummer<INSTRUMENT>>::new());
+    assert_eq!(REMOVED.with(|n| n.get()), 1, "VST3");
+
+    unsafe extern "C" fn no_extension(_: *const nih_plug::wrapper::clap::clap_host, _: *const std::ffi::c_char) -> *const std::ffi::c_void {
+        std::ptr::null()
+    }
+    unsafe extern "C" fn nothing(_: *const nih_plug::wrapper::clap::clap_host) {}
+    let host = nih_plug::wrapper::clap::clap_host {
+        clap_version: nih_plug::wrapper::clap::CLAP_VERSION,
+        host_data: std::ptr::null_mut(),
+        name: c"test".as_ptr(),
+        vendor: c"".as_ptr(),
+        url: c"".as_ptr(),
+        version: c"".as_ptr(),
+        get_extension: Some(no_extension),
+        request_restart: Some(nothing),
+        request_process: Some(nothing),
+        request_callback: Some(nothing),
+    };
+    // SAFETY: `host` outlives the wrapper
+    drop(unsafe { Clap::<SessionDrummer<INSTRUMENT>>::new(&host) });
+    assert_eq!(REMOVED.with(|n| n.get()), 2, "CLAP");
+}
