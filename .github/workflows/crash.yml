@@ -32,21 +32,14 @@ jobs:
           NEW="target/bundled/Session Drummer.vst3"
           OLD="$(find c/old -name 'Session Drummer.vst3' | head -1)"
           DEX="$(find c/dexed -iname '*.vst3' | head -1)"
-          for m in --validate-in-process ""; do
-            run "dexed $m" ./pluginval.exe --strictness-level 5 --skip-gui-tests $m --validate "$DEX"
-            run "0.11 $m" ./pluginval.exe --strictness-level 5 --skip-gui-tests $m --validate "$OLD"
-            run "0.12 $m" ./pluginval.exe --strictness-level 5 --skip-gui-tests $m --validate "$NEW"
-          done
-          true
-      - name: Crash report
-        if: always()
-        run: |
-          set +e
-          CDB="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
-          timeout 200 "$CDB" -g -G -lines -y "$(cygpath -w target/release)" -c ".lastevent; .exr -1; r; kn 60; q" ./pluginval.exe --strictness-level 5 --skip-gui-tests --validate-in-process --validate "$(cygpath -w "$PWD/target/bundled/Session Drummer.vst3")" 2>&1 | grep -v '^ModLoad' | tail -120
+          run dexed ./pluginval.exe --strictness-level 5 --skip-gui-tests --validate-in-process --validate "$DEX"
+          for n in 1 2 3; do run "0.12 $n" ./pluginval.exe --strictness-level 5 --skip-gui-tests --validate-in-process --validate "$NEW"; grep -a DIAG o.txt | head -40; done
+          run "0.12 strict 10" ./pluginval.exe --strictness-level 10 --skip-gui-tests --validate-in-process --validate "$NEW"
+          run "0.12 with windows" ./pluginval.exe --strictness-level 5 --validate-in-process --validate "$NEW"
           true
       - name: CLAP checker
         if: always()
         run: |
-          cargo install --locked --git https://github.com/free-audio/clap-validator --rev 1ca4c22f3214089d8c422a8df096d977adfe7ce7 clap-validator
-          clap-validator validate "target/bundled/Session Drummer.clap" 2>&1 | tail -60
+          set +e
+          cargo install -q --locked --git https://github.com/free-audio/clap-validator --rev 1ca4c22f3214089d8c422a8df096d977adfe7ce7 clap-validator
+          clap-validator validate "target/bundled/Session Drummer.clap" > clap.txt 2>&1; echo exit $?; grep -aE 'CRASHED|FAILED|tests run' clap.txt; tail -3 clap.txt

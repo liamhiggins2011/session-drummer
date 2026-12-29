@@ -125,6 +125,7 @@ where
             )
         };
         assert_ne!(!window.0, 0);
+        eprintln!("DIAG new window {:x} on {:?}", window.0, thread::current().id());
 
         Self {
             executor: executor.clone(),
@@ -173,7 +174,8 @@ where
 
 impl<T, E> Drop for WindowsEventLoop<T, E> {
     fn drop(&mut self) {
-        unsafe { DestroyWindow(self.message_window) };
+        let ok = unsafe { DestroyWindow(self.message_window) }.as_bool();
+        eprintln!("DIAG drop window {:x} on {:?} made on {:?} ok={ok}", self.message_window.0, thread::current().id(), self.main_thread_id);
         unsafe {
             UnregisterClassA(
                 PCSTR(self.message_window_class_name.as_bytes_with_nul().as_ptr()),
