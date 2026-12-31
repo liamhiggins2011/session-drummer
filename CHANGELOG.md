@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.0 — unreleased
+## 0.12.0 — 2026-12-31
 
 ### New
 - **The drummer plays to your song.** After listening, the kick follows the
@@ -56,6 +56,8 @@
   tiny differences between them.
 - **Unreadable window when Windows or macOS is set to light mode.** The program
   mixed white buttons and near-black text into its dark window. It now stays dark.
+- **Removing the plug-in could crash a Windows DAW.** Removed plug-ins also stayed
+  in memory on every system; now they are really gone.
 
 ## 0.11.0 — 2026-12-28
 

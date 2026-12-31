@@ -170,7 +170,7 @@ struct SessionDrummer<const KIND: u8> {
 }
 
 /// Keep the plug-in's code in memory once it has been used. Our threads (loading a kit,
-/// MIDI out) and nih_plug's hidden message window can outlive the last instance, and Windows
+/// MIDI out) can outlive the last instance, and Windows
 /// unloads a DLL under them: the host then crashes in code that is gone.
 #[cfg(windows)]
 fn stay_loaded() {
