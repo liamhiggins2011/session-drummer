@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.12.0 — 2026-12-31
+
+### New
+- **The drummer plays to your song.** After listening, the kick follows the
+  song's bass and accents, the hi-hat takes the song's pulse, and the drummer
+  gets louder, softer and stops with the band. Before, only the tempo,
+  sections and overall loudness came from the song; the beat itself was the
+  same for any song unless "Follow rhythm" was ticked. That box is now
+  "Play to the song" and starts ticked.
+- **Hears songs that have no drums yet.** The tempo comes from the whole song at
+  once, beat 1 from where the chords and bass notes change, and the drums land
+  where a strum starts, not where it's loudest. Against the real drummers of
+  five songs with their drums taken out, about twice as many snares land right.
+- **A kick a drummer would play.** To a heard song each drummer plays 1 and 3
+  and the pickups from their own beat, and moves only where the song is plain
+  about it. Copying every bass note put kicks where nobody would play them.
+- **A simple first screen.** Three steps: listen to a song, pick a drummer, make
+  it yours. "All controls" at the top opens everything else, as before, and the
+  app remembers which you use.
+- **A new drum kit, the Studio Kit.** Recorded with close and room microphones
+  (from DRSKit by the DrumGizmo team), and set up differently for each of the 28
+  drummers: tuning, damping and how much room. Songs made before 0.12 open with
+  the kit they were made with, now called the Classic Kit; switch under Drum
+  sounds.
+- **Play your own electronic drum kit** (standalone app). Plug it in and its
+  pads play Session Drummer's drums, with or without a song running. "My kit"
+  at the bottom of the window picks another one or turns it off.
+- **Songs played without a click.** The drums follow the recording's tempo bar
+  by bar, and a saved MIDI file carries the same tempo changes.
+- **Listen to M4A files** (phone recordings), MP4 and AAC.
+- **Preset library.** "More presets…" opens a hundred ways to play a section,
+  in ten groups from verses to outros, with search and "Surprise me". They set
+  every control, work with every drummer and can be tried while the song plays.
+- **Hi-hats stay closed until the drummer opens them.** Verses used to play
+  about two thirds of the hi-hat strokes open or half open; real drummers open
+  about one or two in ten. Washy styles still wash, mostly in loud sections.
+- **Every drummer has their own beats.** The kick now plays two-bar figures
+  written for each of the 28 drummers; before, many shared the same bar.
+- **A clearer kit.** Less rumble under the kick, more of what speakers can
+  play, and wider cymbals. "Clearer low end, wider cymbals" under Sound era.
+- **New fills.** They move back up the kit as well as down, use triplets and
+  quick doubles, leave space, and put the kick between the hands. Styles in
+  6/8, 9/8 and 12/8 keep their old fills for now.
+- **Drum map: "Half-open hat plays as"** Open hat or Closed hat, for drum
+  plug-ins without a half-open note.
+- Songs made before 0.12 sound exactly as they did. "New beats, hats and
+  fills" under Details turns the new playing on for the whole song.
+
+### Fixed
+- **Drums up to a quarter of a second late against some recordings.** Room
+  noise before the band starts was counted as the first bar.
+- **Tempo a few bpm off at quick tempos** (145 heard for 148).
+- **Parts of an even song set to "very simple" and "very complex"** because of
+  tiny differences between them.
+- **Unreadable window when Windows or macOS is set to light mode.** The program
+  mixed white buttons and near-black text into its dark window. It now stays dark.
+- **Removing the plug-in could crash a Windows DAW.** Removed plug-ins also stayed
+  in memory on every system; now they are really gone.
+
 ## 0.11.0 — 2026-12-28
 
 ### New

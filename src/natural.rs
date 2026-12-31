@@ -122,7 +122,7 @@ mod tests {
             apply_preset(&mut perf, &st.presets[preset]);
             perf.swing = 0.0; // so every hit is read on the step it was written on
             f(&mut perf);
-            out.push(Section { name: "Verse".into(), bars: 8, perf, seed: 40 + 7 * i as u64, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() });
+            out.push(Section { name: "Verse".into(), bars: 8, perf, seed: 40 + 7 * i as u64, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), nudge: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() });
         }
         out
     }

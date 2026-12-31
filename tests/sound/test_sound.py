@@ -20,11 +20,13 @@ def test_drummers_were_found():
     assert len(DRUMMERS) >= 28
 
 
-@pytest.mark.parametrize("natural", [False, True], ids=["as-before", "natural"])
+@pytest.mark.parametrize(
+    ("natural", "hats_fills"), [(False, False), (True, False), (True, True)], ids=["as-before", "natural", "hats-fills"]
+)
 @pytest.mark.parametrize("name", DRUMMERS)
-def test_every_drummer_plays_cleanly(name, natural):
+def test_every_drummer_plays_cleanly(name, natural, hats_fills):
     """Flat out: there is sound, on the kick and snare too, and it never clips."""
-    a = play(song(name, [section(bars=8, loudness=1.0, complexity=0.8, crash_entry=True, natural=natural)]), 20)
+    a = play(song(name, [section(bars=8, loudness=1.0, complexity=0.8, crash_entry=True, natural=natural, hats_fills=hats_fills)], clear=hats_fills), 20)
     assert np.isfinite(a).all()
     assert db(np.abs(a[MIX]).max()) < -0.1, "clips"
     assert -30 < rms_db(a[MIX]) < -12, "far too quiet or too loud"
@@ -114,10 +116,27 @@ def test_recorded_percussion_replaces_the_synth(kind):
 
 def test_untouched_projects_from_before_natural_playing_sound_as_they_did():
     """A drummer nobody changed saves no song, only the version it was saved with."""
-    old, older, new = (play(None, 10, version=v) for v in ("0.10.0", "0.9.0", "0.11.0"))
+    old, older, natural, new = (play(None, 10, version=v) for v in ("0.10.0", "0.9.0", "0.11.0", "0.12.0"))
     assert rms_db(old[MIX]) > -40
     assert np.array_equal(old, older)
-    assert not np.array_equal(old, new)
+    assert not np.array_equal(old, natural)
+    assert not np.array_equal(natural, new)
+
+
+def rumble(x):
+    """Share of the energy below 60 Hz, under what most speakers play."""
+    p = np.abs(np.fft.rfft(x.mean(axis=0))) ** 2
+    return p[np.fft.rfftfreq(x.shape[1], 1 / SR) < 60].sum() / p.sum()
+
+
+@pytest.mark.parametrize("name", ["Rhett", "Iris", "Nova"])
+def test_clearer_kit_has_less_rumble_at_the_same_loudness(name):
+    """And folding the wider cymbals down to mono doesn't lose them."""
+    part = section(bars=4, natural=True, hats_fills=True)
+    old, new = (play(song(name, [part], clear=c), 9.6)[MIX] for c in (False, True))
+    assert rumble(new) < 0.7 * rumble(old), f"{rumble(old):.2f} -> {rumble(new):.2f}"
+    assert abs(rms_db(new) - rms_db(old)) < 3
+    assert rms_db(new.mean(axis=0)) > rms_db(new) - 2, "thin in mono"
 
 
 # ---- has the sound changed? ----
@@ -127,12 +146,13 @@ REFERENCE_SONGS = {
     "quiet verse": ("Iris", dict(loudness=0.3, complexity=0.3)),
     "electronic": ("Nova", dict(loudness=0.7, complexity=0.5)),
     "natural verse": ("Rhett", dict(loudness=0.6, complexity=0.5, natural=True, perc={"on": True, "var": 1})),
+    "0.12 chorus": ("Rhett", dict(loudness=0.8, complexity=0.6, natural=True, hats_fills=True)),
 }
 
 
 def fingerprint(name):
     drummer, perf = REFERENCE_SONGS[name]
-    a = play(song(drummer, [section(bars=8, **perf)]), 19.2)
+    a = play(song(drummer, [section(bars=8, **perf)], clear=perf.get("hats_fills", False)), 19.2)
     levels = [rms_db(stem(a, s)) for s in STEMS]
     bands = bands_db(a[MIX], SR)
     out = {s: round(float(v), 2) for s, v in zip(STEMS, levels) if v > -80}

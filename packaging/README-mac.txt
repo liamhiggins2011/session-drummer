@@ -35,7 +35,8 @@ Rescan. Drag Session Drummer onto a MIDI track and press play.
 DRUM SOUNDS
 The real recorded drum kit is built in - nothing else to download. (Optional: use
 "Choose sample folder..." in the plug-in window to play your own WAV/FLAC kit.)
-Drum recordings: Salamander Drumkit by Alexander Holm, CC BY-SA 3.0 (see CREDITS.txt).
+Drum recordings: DRSKit by the DrumGizmo team, CC BY 4.0, and Salamander Drumkit by
+Alexander Holm, CC BY-SA 3.0 (see CREDITS.txt).
 
 IF MAC SAYS IT'S "DAMAGED" OR WON'T LOAD IT
 Open Terminal and run (for the Audio Unit; swap Components/...component for

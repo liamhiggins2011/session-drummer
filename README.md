@@ -10,16 +10,16 @@ It runs as a VST3 or CLAP plug-in, as a standalone app, or as a MIDI file genera
 
 ## What's in it
 
-- 28 drummers across 17 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets.
+- 28 drummers across 17 styles, including grunge, post-punk, punk, rock, funk, R&B, jazz, reggae, country and hip hop. Each one has its own feel and presets. A library of 100 more presets works with all of them.
 - An XY pad for simple to complex and soft to loud, plus knobs for fills and swing. Swing can sit on 8ths or 16ths, and the feel can be half time, normal, double time or Auto, which picks from the song's tempo.
 - Per-section controls: fill complexity, push/pull, ghost notes, open or closed hi-hat, humanize, bar-to-bar variation and dynamics. There are also per-kit-piece pattern sliders. Copy one section's settings and paste them onto another.
 - **Listen live** (plug-ins): turn on Listen, play the song through once in your DAW and stop. The drummer learns its sections, energy and bass rhythm and plays to them. Session Drummer hears whatever you send to its Listen sidechain input; Session Drummer FX hears the track it's on.
-- **Listen to a song** (standalone app): pick a recording (a mix, a demo without drums, or a bass stem) and the drummer hears its tempo, bars, sections and how loud each part is, then lays the song out to match and plays along with it. Drag a section boundary on the waveform to fix it. **Follow rhythm** puts the kick where the bass plays. Steady-tempo songs in 4/4 or 3/4; if it picks double or half time, click ½× or 2×. Everything runs on your computer.
+- **Listen to a song** (standalone app): pick a recording (a mix, a demo without drums, or a bass stem) and the drummer hears its tempo, bars, sections and how loud each part is, then lays the song out to match and plays along with it. Drag a section boundary on the waveform to fix it. **Play to the song** (on after listening) puts the kick with the song's bass and accents, and the drummer swells and stops with the band. Reads WAV, FLAC, AIFF, OGG, MP3 and M4A. Songs in 4/4 or 3/4, with or without a click; if it picks double or half time, click ½× or 2×. Everything runs on your computer.
 - **Find by pattern:** click in the kick and snare you have in mind, and the closest drummers and beats are listed. Click one to use it.
 - **Describe the sound** in your own words ("a laid-back 70s chorus with more ghost notes", "the whole song in 7/8, tight and machine-like") and the drummer's controls change to match. It works offline with built-in keyword matching, with a model running locally in [Ollama](https://ollama.com) (nothing leaves your computer), or with Claude using your own Anthropic API key or `ant auth login` sign-in. It only moves the controls, so the grooves are still the drummer's own, and Ctrl+Z undoes section changes.
 - Edit the beat by hand in the pattern view, like Logic's Drummer: click a cell to go from nothing to a soft hit to a hard hit and back. Step through the bars of a section with ◀ ▶. The drummer still adds the feel, timing and fine dynamics.
 - Song sections (intro, verse, chorus, bridge, outro) with crash on entry, count-in, fills into the next section and stop endings.
-- A built-in kit of 168 hits from the Salamander Drumkit, with velocity layers and alternate takes so repeated hits don't sound identical.
+- The **Studio Kit**: a real kit recorded with close and room microphones, set up differently for every drummer, from dry and damped funk to a trashy live room. Velocity layers and alternate takes keep repeated hits from sounding identical. The Classic Kit from earlier versions is still there, and older songs open with it.
 - A synth kit with a "sound era" picker from the 60s to the 20s that changes tuning, room, gated reverb and tape.
 - Point it at your own drums if you'd rather use those: a [DrumGizmo](https://drumgizmo.org) kit (its multi-microphone recordings are mixed down to stereo), a [Hydrogen](http://hydrogen-music.org) kit, an SFZ kit, or any folder of WAV, FLAC, AIFF, OGG or MP3 drum samples named by drum.
 
@@ -85,7 +85,8 @@ I built this with Claude, an AI coding assistant. I came up with the idea, the d
 
 ## Credits and license
 
-- Drum recordings: Salamander Drumkit by Alexander Holm, licensed CC BY-SA 3.0. The sample files stay under that license (see `assets/kit/CREDITS.txt`).
+- Studio Kit recordings: from [DRSKit](https://drumgizmo.org/wiki/doku.php?id=kits:drskit) by the DrumGizmo team, licensed CC BY 4.0, mixed down and trimmed (see `assets/studio/CREDITS-studio-kit.txt`).
+- Classic Kit recordings: Salamander Drumkit by Alexander Holm, licensed CC BY-SA 3.0. The sample files stay under that license (see `assets/kit/CREDITS.txt`).
 - Timing and accent feel: measured from the [Groove MIDI Dataset](https://magenta.tensorflow.org/datasets/groove) (Jon Gillick, Adam Roberts, Jesse Engel, Mohammad Norouzi, David Bamman; Google Magenta), licensed CC BY 4.0. `tools/gmd_pockets.py` turns it into `src/pocket.rs`.
 - Drum-bus tape saturation: translated from [Airwindows](https://github.com/airwindows/airwindows) Tape by Chris Johnson, MIT (see `THIRD_PARTY_NOTICES.md`).
 - Plug-in framework: [nih-plug](https://github.com/robbert-vdh/nih-plug). GUI: [egui](https://github.com/emilk/egui).

@@ -207,6 +207,59 @@ fn old_songs_open_with_natural_playing_off() {
     assert!(w.app().save().sections.iter().all(|s| !s.perf.natural));
 }
 
+/// Library presets change the selected section only, undo takes them back, and
+/// "Surprise me" always brings something else.
+#[test]
+fn library_presets_play_on_the_selected_section() {
+    let mut w = Window::open(MIN_SIZE);
+    let before = w.app().save().sections;
+    let sel = w.app().save().sel;
+    w.click("More presets…");
+    w.click("Tom Grooves");
+    w.click("Ritual\nToms and congas, no snare or kick");
+    let after = w.app().save().sections;
+    for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+        assert_eq!(a.perf != b.perf, i == sel, "section {i}");
+    }
+    assert!(!after[sel].perf.kick_snare.on && after[sel].perf.perc.on);
+    w.click("Undo");
+    assert!(w.app().save().sections[sel].perf == before[sel].perf);
+    for _ in 0..20 {
+        let was = w.app().save().sections[sel].perf.clone();
+        w.click("Surprise me");
+        assert!(w.app().save().sections[sel].perf != was);
+    }
+}
+
+const HATS_FILLS: &str = "New beats, hats and fills";
+
+/// Songs from 0.11 have Natural playing but not the 0.12 hats and fills: they
+/// open and save as they were, and one click brings them up to date.
+#[test]
+fn songs_from_0_11_open_with_their_own_hats_and_fills() {
+    let mut w = Window::open(BASE_SIZE);
+    assert!(w.app().sections.iter().all(|s| s.perf.new_hands()), "new songs have them");
+    let mut old = serde_json::to_value(w.app().save()).unwrap();
+    for s in old["sections"].as_array_mut().unwrap() {
+        s["perf"].as_object_mut().unwrap().remove("hats_fills");
+    }
+    assert!(w.app().save().clear, "new songs have the clearer mix");
+    assert!(w.app().save().studio, "and the Studio Kit");
+    old.as_object_mut().unwrap().remove("clear");
+    old.as_object_mut().unwrap().remove("studio");
+    w.h.state_mut().restore(&serde_json::from_value(old).unwrap());
+    w.h.run_steps(3);
+    assert!(w.app().save().sections.iter().all(|s| s.perf.natural && !s.perf.hats_fills));
+    assert!(!w.app().save().clear, "and the kit is mixed as it was");
+    assert!(!w.app().save().studio, "and is the one the song was made with");
+    w.click("+ Add section");
+    assert!(w.app().sections.iter().all(|s| !s.perf.hats_fills), "adding a section doesn't change it");
+    w.click(HATS_FILLS);
+    assert!(w.app().sections.iter().all(|s| s.perf.new_hands()));
+    w.click("Undo");
+    assert!(w.app().sections.iter().all(|s| !s.perf.hats_fills));
+}
+
 #[test]
 fn section_buttons_change_the_section() {
     let mut w = Window::open(BASE_SIZE);
@@ -250,13 +303,34 @@ fn every_drummer_opens() {
     }
 }
 
+/// The first screen has the few things a new user needs, they work, and the
+/// rest is one click away without losing anything.
+#[test]
+fn simple_screen_has_the_steps_and_leads_to_the_rest() {
+    let mut w = Window::open(MIN_SIZE);
+    let all = w.pressable().len();
+    w.click("Simple");
+    let few = w.pressable().len();
+    assert!(few * 3 < all * 2, "{few} of {all} controls are still there");
+    assert!(w.h.query_by_label("Ghost notes").is_none());
+    let (drummer, seed) = (w.app().save().drummer, w.app().sections[1].seed);
+    w.click("Jazz");
+    w.click("🎲  Play it differently");
+    assert_ne!(w.app().sections[1].seed, seed);
+    w.click("Loud Chorus");
+    let song = w.app().sections.clone();
+    w.click("More controls…");
+    assert!(w.h.query_by_label("Ghost notes").is_some());
+    assert!(w.app().sections == song && w.app().save().drummer == drummer);
+}
+
 /// Press everything, twice round, in each view. Nothing may crash.
 #[test]
 fn every_button_can_be_pressed() {
     // these open a system file window, or go online
-    let skip = |l: &str| l.contains("MIDI…") || ["Listen to a song…", "Choose sample folder…", "Auto-map from kit file…", "Describe the sound…"].contains(&l);
+    let skip = |l: &str| l.contains("MIDI…") || ["Listen to a song…", "Choose sample folder…", "Auto-map from kit file…", "Describe the sound…", "Choose a song…", "Simple", "All controls", "More controls…"].contains(&l);
     let mut pressed = std::collections::BTreeSet::new();
-    for view in ["Kit", "Mixer", "Find by pattern…", "Drum map: General MIDI"] {
+    for view in ["Kit", "Mixer", "Find by pattern…", "Drum map: General MIDI", "Simple"] {
         let mut w = Window::open(BASE_SIZE);
         w.click(view);
         for _ in 0..2 {
@@ -279,7 +353,7 @@ fn every_button_can_be_pressed() {
 #[test]
 fn buttons_fit_across_the_window() {
     for size in [BASE_SIZE, MIN_SIZE] {
-        for view in ["Kit", "Mixer"] {
+        for view in ["Kit", "Mixer", "Simple"] {
             let mut w = Window::open(size);
             w.click(view);
             for n in w.h.get_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::ComboBox | Role::Slider)) {
@@ -301,6 +375,9 @@ fn pictures_of_the_window_match() {
         ("mixer", BASE_SIZE, "Mixer"),
         ("find-by-pattern", BASE_SIZE, "Find by pattern…"),
         ("drum-map", BASE_SIZE, "Drum map: General MIDI"),
+        ("preset-library", MIN_SIZE, "More presets…"),
+        ("simple", BASE_SIZE, "Simple"),
+        ("simple-smallest", MIN_SIZE, "Simple"),
     ] {
         let mut w = Window::open(size);
         w.click(view);

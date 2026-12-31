@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-const AUDIO: &[&str] = &["wav", "flac", "aif", "aiff", "ogg", "mp3"];
+const AUDIO: &[&str] = &["wav", "flac", "aif", "aiff", "ogg", "mp3", "m4a", "mp4", "aac"];
 
 /// What a file window is for, and what to do with its answer.
 pub enum Ask {

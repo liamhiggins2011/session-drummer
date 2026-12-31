@@ -56,6 +56,8 @@ pub struct App {
     pub frames: u32,
     pub shot_sent: bool,
     mixer_view: bool,
+    /// The first screen: listen, pick a drummer, shape it. Off: every control.
+    simple: bool,
     /// "Listen to a song": what was heard, the analysis in flight, the
     /// section lengths last sliced from it, and a boundary being dragged.
     heard: Option<listen::Heard>,
@@ -68,6 +70,10 @@ pub struct App {
     find_open: bool,
     find_kick: [bool; 16],
     find_snare: [bool; 16],
+    /// The preset library: the window, the group shown and what was typed.
+    presets_open: bool,
+    presets_group: usize,
+    presets_search: String,
     /// Undo / redo of song edits (the section list as it was before each change).
     undo: Vec<Vec<Section>>,
     redo: Vec<Vec<Section>>,
@@ -121,6 +127,11 @@ pub struct UserPreset {
 fn presets_file() -> Option<std::path::PathBuf> {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok()?;
     Some(std::path::Path::new(&home).join(".config").join("session-drummer").join("presets.json"))
+}
+
+/// There once the full set of controls was asked for, so it opens again next time.
+fn all_controls_file() -> Option<std::path::PathBuf> {
+    presets_file().map(|f| f.with_file_name("all-controls"))
 }
 
 /// A named drum map you saved (the note for each drum, in `Piece` order).
@@ -199,12 +210,10 @@ fn store_user_presets(list: &[UserPreset]) -> Result<(), String> {
 /// Use a saved preset on a section, keeping how that section starts and ends
 /// and the song's "Natural playing" switch.
 pub fn apply_user_preset(perf: &mut Perf, pr: &UserPreset) {
-    let (crash_entry, count_in, ending, natural) = (perf.crash_entry, perf.count_in, perf.ending, perf.natural);
+    let was = perf.clone();
     *perf = pr.perf.clone();
-    perf.crash_entry = crash_entry;
-    perf.count_in = count_in;
-    perf.ending = ending;
-    perf.natural = natural;
+    (perf.crash_entry, perf.count_in, perf.ending) = (was.crash_entry, was.count_in, was.ending);
+    perf.play_as(&was);
 }
 
 const UNDO_DEPTH: usize = 200;
@@ -240,6 +249,12 @@ pub struct Saved {
     /// Plug-in: listening to the Listen input (off for songs from 0.9 and before).
     #[serde(default)]
     pub listen_live: bool,
+    /// Plays the Studio Kit; songs from before 0.12 were made with the Classic Kit.
+    #[serde(default)]
+    pub studio: bool,
+    /// The clearer mix of the Classic Kit (off for songs from before 0.12).
+    #[serde(default)]
+    pub clear: bool,
 }
 
 /// Plug-in only: what the window asks of the Listen input.
@@ -263,7 +278,7 @@ pub fn default_song(style: &Style) -> Vec<Section> {
         perf.fills = fills;
         perf.cymbals.var = cym.max(perf.cymbals.var);
         f(&mut perf);
-        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() }
+        Section { name: name.into(), bars, perf, seed, meter: Meter::Four, edits: Vec::new(), follow: Vec::new(), nudge: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
     };
     vec![
         mk("Intro", 4, 0.3, 0.4, 0.3, 0, 11, &|_| {}),
@@ -328,12 +343,16 @@ impl App {
             frames: 0,
             shot_sent: false,
             mixer_view: false,
+            simple: false,
             heard: None,
             listen_job: None,
             listen_layout: Vec::new(),
             drag_edge: None,
             clip: None,
             find_open: false,
+            presets_open: false,
+            presets_group: 0,
+            presets_search: String::new(),
             find_kick: [false; 16],
             find_snare: [false; 16],
             undo: Vec::new(),
@@ -364,6 +383,10 @@ impl App {
         app.mixer_view = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "mixer").unwrap_or(false);
         app.map_open = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "drummap").unwrap_or(false);
         app.desc_open = app.shot.is_some() && std::env::var("SESSION_DRUMMER_VIEW").map(|v| v == "describe").unwrap_or(false);
+        app.simple = match app.shot {
+            Some(_) => std::env::var("SESSION_DRUMMER_VIEW").is_ok_and(|v| v == "simple"),
+            None => !all_controls_file().is_some_and(|f| f.exists()),
+        };
         // …and at another UI size (`SESSION_DRUMMER_ZOOM=0.75`)
         if let Some(z) = app.shot.as_ref().and_then(|_| std::env::var("SESSION_DRUMMER_ZOOM").ok()).and_then(|z| z.parse::<f32>().ok()) {
             app.zoom = z;
@@ -426,6 +449,8 @@ impl App {
             drum_map: (sh.drum_map != gm_map()).then(|| sh.drum_map.to_vec()),
             heard: self.heard.clone(),
             listen_live: sh.listen.on,
+            clear: sh.clear,
+            studio: sh.studio,
         }
     }
 
@@ -437,6 +462,7 @@ impl App {
             self.style = i;
             self.genre = GENRES.iter().position(|g| *g == STYLES[i].genre).unwrap_or(0);
         }
+        self.set_studio(s.studio);
         self.sections = s.sections.clone();
         self.committed = self.sections.clone();
         self.undo.clear();
@@ -450,6 +476,7 @@ impl App {
             sh.kit = s.kit.min(synth::KITS.len() - 1);
             sh.era = s.era.min(synth::ERAS.len() - 1);
             sh.volume = s.volume;
+            sh.clear = s.clear;
             sh.sound_on = s.sound_on;
             sh.midi_on = s.midi_on;
             sh.follow_host = s.follow_host;
@@ -484,7 +511,7 @@ impl App {
         };
         std::thread::spawn(move || {
             if let Some((st, sr)) = samples::decode_song(&h.source, 15.0 * 60.0) {
-                shared.lock().unwrap().song = Some(Arc::new(crate::player::SongAudio::new(&st, sr, h.first_downbeat(), h.tempo)));
+                shared.lock().unwrap().song = Some(Arc::new(crate::player::SongAudio::new(&st, sr, h.grid(), h.tempo)));
             }
         });
     }
@@ -512,7 +539,7 @@ impl App {
         self.tempo = h.tempo;
         {
             let mut sh = self.engine.shared.lock().unwrap();
-            sh.song = Some(Arc::new(crate::player::SongAudio::new(stereo, sr, h.first_downbeat(), h.tempo)));
+            sh.song = Some(Arc::new(crate::player::SongAudio::new(stereo, sr, h.grid(), h.tempo)));
             sh.song_on = true;
             sh.follow_host = false;
             sh.seek = Some(0.0);
@@ -627,12 +654,45 @@ impl App {
         });
     }
 
+    /// The heard song's tempo, bar by bar, at the speed set now (empty = one
+    /// tempo): a saved MIDI file then lines up with the recording.
+    fn tempo_map(&self) -> Vec<(u32, f32)> {
+        let Some(h) = &self.heard else { return Vec::new() };
+        h.tempo_map().into_iter().map(|(t, bpm)| (t, bpm * self.tempo / h.tempo)).collect()
+    }
+
+    /// Standalone app: which electronic kit plays the drum sounds.
+    fn pads_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::player::PadChoice;
+        let short = |n: &str| n.split(':').next().unwrap_or(n).to_string();
+        let mut sh = self.engine.shared.lock().unwrap();
+        let pads = &mut sh.pads;
+        ui.label(egui::RichText::new("My kit").color(DIM)).on_hover_text("Play an electronic drum kit, plugged in by USB or MIDI, on these drum sounds");
+        let label = match (&pads.connected, &pads.choice) {
+            (Some(n), _) => short(n),
+            (None, PadChoice::Off) => "Off".into(),
+            _ => "None found".into(),
+        };
+        let inputs = pads.inputs.clone();
+        egui::ComboBox::from_id_salt("pads").width(110.0).truncate().selected_text(label).show_ui(ui, |ui| {
+            ui.selectable_value(&mut pads.choice, PadChoice::Auto, "Find it for me");
+            ui.selectable_value(&mut pads.choice, PadChoice::Off, "Off");
+            for n in inputs {
+                let text = short(&n);
+                ui.selectable_value(&mut pads.choice, PadChoice::Port(n), text);
+            }
+        });
+    }
+
     /// Stop using what was heard; the sections stay as they are.
     fn forget_heard(&mut self) {
         self.heard = None;
         for s in self.sections.iter_mut() {
             s.follow.clear();
+            s.nudge.clear();
             s.phrase_ends.clear();
+            s.level.clear();
+            s.rests.clear();
             s.perf.follow_rhythm = false;
         }
         self.engine.shared.lock().unwrap().song = None;
@@ -682,9 +742,9 @@ impl App {
             if ui.add_enabled(!busy, egui::Button::new("2×").small()).on_hover_text("It locked onto half time: listen again at twice this tempo").clicked() {
                 self.start_listen(h.source.clone(), Some(h.tempo * 2.0));
             }
-            if h.drift > 0.05 {
-                ui.label(egui::RichText::new("tempo drifts").small().color(Color32::from_rgb(230, 160, 90)))
-                    .on_hover_text("The song's tempo moves around (it wasn't played to a click), so the drummer only matches it on average");
+            if !h.steady() {
+                ui.label(egui::RichText::new("free tempo").small().color(Color32::from_rgb(230, 160, 90)))
+                    .on_hover_text("This wasn't played to a click, so the drummer follows its tempo bar by bar. A saved MIDI file carries those tempo changes too: let your DAW import them to line it up with the recording");
             }
             ui.add_space(8.0);
             let mut sh = self.engine.shared.lock().unwrap();
@@ -737,11 +797,15 @@ impl App {
             None => "Loading the built-in kit…".into(),
         };
         std::thread::spawn(move || {
+            let own = || {
+                let studio = shared.lock().unwrap().studio;
+                if studio { samples::studio() } else { samples::builtin() }
+            };
             let perc = samples::builtin_perc();
             shared.lock().unwrap().perc = Some(perc);
             let res = match &folder {
                 Some(f) => samples::load(f).map(Arc::new),
-                None => samples::builtin(),
+                None => own(),
             };
             match res {
                 Ok(kit) => {
@@ -750,14 +814,18 @@ impl App {
                         Some(f) => samples::remember(f),
                         None => samples::forget(),
                     }
-                    shared.lock().unwrap().samples = Some(kit);
+                    let mut sh = shared.lock().unwrap();
+                    // a song that wants the other kit may have been opened meanwhile
+                    if !kit.builtin || kit.studio == sh.studio {
+                        sh.samples = Some(kit);
+                    }
                 }
                 Err(e) => {
                     let what = folder.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "the built-in kit".into());
                     *status.lock().unwrap() = format!("Couldn't use {what}: {e}");
                     // a broken folder: fall back to the kit that always works
                     if folder.is_some()
-                        && let Ok(kit) = samples::builtin() {
+                        && let Ok(kit) = own() {
                             shared.lock().unwrap().samples = Some(kit);
                         }
                 }
@@ -777,11 +845,52 @@ impl App {
         }
     }
 
-    /// The song laid out from what was heard; the "Natural playing" switch stays as it was.
+    /// Does the song use the 0.12 hi-hats and fills? Every section agrees.
+    fn hats_fills(&self) -> bool {
+        self.sections.first().is_none_or(|s| s.perf.hats_fills)
+    }
+
+    /// Turn the 0.12 hi-hats and fills on or off for the whole song.
+    pub fn set_hats_fills(&mut self, on: bool) {
+        for s in self.sections.iter_mut().filter(|s| s.perf.hats_fills != on) {
+            s.perf.hats_fills = on;
+        }
+    }
+
+    /// Switch between the simple first screen and every control, and remember it.
+    pub fn set_simple(&mut self, on: bool) {
+        self.simple = on;
+        if self.shot.is_none()
+            && let Some(f) = all_controls_file() {
+                if on {
+                    let _ = std::fs::remove_file(f);
+                } else {
+                    let _ = f.parent().map(std::fs::create_dir_all);
+                    let _ = std::fs::write(f, "");
+                }
+            }
+    }
+
+    /// Which kit plays when no sample folder is chosen: the Studio or the Classic Kit.
+    pub fn set_studio(&mut self, on: bool) {
+        let was = std::mem::replace(&mut self.engine.shared.lock().unwrap().studio, on);
+        if was != on && samples::find_default().is_none() {
+            self.load_samples(None);
+        }
+    }
+
+    /// Use the clearer 0.12 mix of the Classic Kit?
+    #[allow(dead_code)] // the plug-in needs it
+    pub fn set_clear(&mut self, on: bool) {
+        self.engine.shared.lock().unwrap().clear = on;
+    }
+
+    /// The song laid out from what was heard; the whole-song switches stay as they were.
     fn listened_sections(&self, h: &listen::Heard) -> Vec<Section> {
         let mut sections = listen::to_sections(h, self.st());
-        let natural = self.natural();
-        sections.iter_mut().for_each(|s| s.perf.natural = natural);
+        if let Some(was) = self.sections.first() {
+            sections.iter_mut().for_each(|s| s.perf.play_as(&was.perf));
+        }
         sections
     }
 
@@ -866,6 +975,7 @@ impl App {
         }
         sh.tempo = self.tempo;
         sh.big = self.st().big_snare;
+        sh.sound = synth::sound_of(self.st().drummer);
         sh.natural = self.natural();
         if sh.range != range {
             sh.range = range;
@@ -934,7 +1044,7 @@ impl App {
             &clip
         };
         let map = self.engine.shared.lock().unwrap().drum_map;
-        let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range), &map);
+        let bytes = midifile::write(evs, range, self.tempo, &format!("{} drums", self.st().drummer), &meter_changes(&self.sections, range), &map, &self.tempo_map());
         if quick {
             self.quick_save(&name, &bytes);
         } else {
@@ -1010,6 +1120,7 @@ impl App {
         self.drum_map_window(ctx);
         self.describe_window(ctx);
         self.find_window(ctx);
+        self.presets_window(ctx);
         self.listen_poll();
         if !ctx.wants_keyboard_input() {
             // take the key so a focused button doesn't also get "clicked" by it
@@ -1038,7 +1149,14 @@ impl App {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
                     logo(ui.painter(), r);
                     ui.label(egui::RichText::new("Session Drummer").size(19.0).strong().color(TEXT));
-                    ui.add_space(18.0);
+                    ui.add_space(10.0);
+                    let mut simple = self.simple;
+                    ui.selectable_value(&mut simple, true, "Simple").on_hover_text("Just the steps: listen to a song, pick a drummer, make it yours");
+                    ui.selectable_value(&mut simple, false, "All controls").on_hover_text("Every slider, the beat grid, drum sounds and the mixer");
+                    if simple != self.simple {
+                        self.set_simple(simple);
+                    }
+                    ui.add_space(10.0);
                     let label = if playing { "■  Stop" } else { "▶  Play" };
                     let b = egui::Button::new(egui::RichText::new(label).size(15.0).strong().color(if playing { Color32::BLACK } else { TEXT }))
                         .fill(if playing { ACCENT } else { CARD })
@@ -1051,7 +1169,7 @@ impl App {
                     ui.selectable_value(&mut self.loop_mode, LoopMode::Section, "Section");
                     ui.selectable_value(&mut self.loop_mode, LoopMode::Song, "Whole song");
                     let mut loop_on = self.engine.shared.lock().unwrap().loop_on;
-                    if ui.checkbox(&mut loop_on, "Repeat").changed() {
+                    if !self.simple && ui.checkbox(&mut loop_on, "Repeat").changed() {
                         self.engine.shared.lock().unwrap().loop_on = loop_on;
                     }
                     ui.add_space(10.0);
@@ -1096,13 +1214,15 @@ impl App {
                         ui.add(egui::Slider::new(&mut sh.volume, 0.0..=1.5).show_value(false)).on_hover_text("Volume of the built-in kit");
                         ui.checkbox(&mut sh.sound_on, "Built-in sound")
                             .on_hover_text("Play the drums here. Turn off to send only MIDI to another drum plug-in.");
-                        let mut kit = sh.kit;
-                        egui::ComboBox::from_id_salt("kit").selected_text(synth::KITS[kit]).show_ui(ui, |ui| {
-                            for (i, k) in synth::KITS.iter().enumerate() {
-                                ui.selectable_value(&mut kit, i, *k);
-                            }
-                        });
-                        sh.kit = kit;
+                        if !self.simple {
+                            let mut kit = sh.kit;
+                            egui::ComboBox::from_id_salt("kit").selected_text(synth::KITS[kit]).show_ui(ui, |ui| {
+                                for (i, k) in synth::KITS.iter().enumerate() {
+                                    ui.selectable_value(&mut kit, i, *k);
+                                }
+                            });
+                            sh.kit = kit;
+                        }
                         if !audio_ok && self.shot.is_none() {
                             ui.label(egui::RichText::new("no sound card").color(Color32::from_rgb(230, 120, 90)));
                         }
@@ -1115,7 +1235,9 @@ impl App {
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8)))
             .show_inside(ui, |ui| {
                 self.timeline(ui, pos, playing);
-                self.heard_row(ui);
+                if !self.simple {
+                    self.heard_row(ui);
+                }
             });
 
         // ---------- bottom: getting it into a DAW ----------
@@ -1123,24 +1245,13 @@ impl App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 9)))
             .show_inside(ui, |ui| self.daw_bar(ui));
 
-        // ---------- library ----------
-        egui::SidePanel::left("library")
-            .exact_width(290.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
-            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("library-scroll").show(ui, |ui| self.library(ui)));
-
-        // ---------- kit ----------
-        egui::SidePanel::right("kit")
-            .exact_width(392.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
-            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("kit-scroll").show(ui, |ui| self.kit_panel(ui, clock, &last_hit)));
-
-        // ---------- performance editor ----------
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)))
-            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("editor-scroll").show(ui, |ui| self.editor(ui, pos, playing)));
+        if self.simple {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)))
+                .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("simple-scroll").show(ui, |ui| self.simple_screen(ui)));
+        } else {
+            self.all_controls(ui, pos, playing, clock, &last_hit);
+        }
 
         // one undo step per finished gesture, not one per pixel of a drag
         if self.sections != self.committed && !ctx.input(|i| i.pointer.any_down()) {
@@ -1153,6 +1264,120 @@ impl App {
         }
         self.sync();
         ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    /// Drummers on the left, the selected section in the middle, drum sounds on the right.
+    fn all_controls(&mut self, ui: &mut egui::Ui, pos: f64, playing: bool, clock: f64, last_hit: &[f64; NPIECE]) {
+        // ---------- library ----------
+        egui::SidePanel::left("library")
+            .exact_width(290.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
+            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("library-scroll").show(ui, |ui| self.library(ui)));
+
+        // ---------- kit ----------
+        egui::SidePanel::right("kit")
+            .exact_width(392.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12)))
+            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("kit-scroll").show(ui, |ui| self.kit_panel(ui, clock, last_hit)));
+
+        // ---------- performance editor ----------
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)))
+            .show_inside(ui, |ui| egui::ScrollArea::vertical().id_salt("editor-scroll").show(ui, |ui| self.editor(ui, pos, playing)));
+    }
+
+    /// The first screen: what a new user needs, in the order they need it.
+    fn simple_screen(&mut self, ui: &mut egui::Ui) {
+        let card = || egui::Frame::new().fill(PANEL).corner_radius(10.0).inner_margin(egui::Margin::same(16));
+        let step = |ui: &mut egui::Ui, n: &str, title: &str, hint: &str| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 13.0, ACCENT);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, n, FontId::proportional(15.0), Color32::BLACK);
+            ui.label(egui::RichText::new(title).size(17.0).strong().color(TEXT));
+            ui.label(egui::RichText::new(hint).color(DIM));
+        };
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                step(ui, "1", "Listen to a song", if engine::PLUGIN { "Play your song through once and the drummer learns it." } else { "Your own recording, with or without drums. The drummer finds the tempo and the parts." });
+                if !engine::PLUGIN {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let busy = self.listen_job.is_some();
+                        let label = if busy { "Listening…" } else if self.heard.is_some() { "Another song…" } else { "Choose a song…" };
+                        let b = egui::Button::new(egui::RichText::new(label).size(15.0).strong().color(Color32::BLACK)).fill(ACCENT).min_size(Vec2::new(170.0, 34.0));
+                        if ui.add_enabled(!busy, b).clicked() {
+                            self.ask_file(ui.ctx(), Ask::Song);
+                        }
+                    });
+                }
+            });
+            if engine::PLUGIN || self.heard.is_some() {
+                ui.add_space(6.0);
+                self.heard_row(ui);
+            } else {
+                ui.label(egui::RichText::new("No recording? Skip this: there's a song laid out above, ready to play.").small().color(DIM));
+            }
+        });
+        ui.add_space(10.0);
+        let gap = 10.0;
+        let (all, tall) = (ui.available_width(), (ui.available_height() - 34.0).max(380.0));
+        let right = 520.0;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            card().show(ui, |ui| {
+                ui.set_width(all - right - gap - 64.0);
+                ui.set_min_height(tall);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| step(ui, "2", "Pick a drummer", "Each has their own beats, feel and drum kit."));
+                    ui.add_space(8.0);
+                    self.genres(ui);
+                    ui.add_space(8.0);
+                    let genre = GENRES[self.genre];
+                    for (i, _) in STYLES.iter().enumerate().filter(|(_, s)| s.genre == genre) {
+                        self.drummer_card(ui, i);
+                    }
+                    self.about_drummer(ui);
+                });
+            });
+            card().show(ui, |ui| {
+                ui.set_width(right);
+                ui.set_min_height(tall);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| step(ui, "3", "Make it yours", "Click a part of the song above, then:"));
+                    ui.add_space(8.0);
+                    let sel = self.sel;
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(format!("How the {} is played", self.sections[sel].name)).color(DIM));
+                            let perf = &mut self.sections[sel].perf;
+                            xy_pad(ui, 210.0, &mut perf.complexity, &mut perf.loudness);
+                        });
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new("Or pick a ready-made one").color(DIM));
+                            self.quick_presets(ui);
+                            ui.add_space(8.0);
+                            let new = egui::Button::new(egui::RichText::new("🎲  Play it differently").size(14.0)).min_size(Vec2::new(260.0, 34.0)).fill(CARD);
+                            if ui.add(new).on_hover_text("Same settings, a fresh performance").clicked() {
+                                self.new_take();
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
+                    if ui.button("More controls…").on_hover_text("Every slider, the beat grid, drum sounds and the mixer").clicked() {
+                        self.set_simple(false);
+                    }
+                });
+            });
+        });
+    }
+
+    /// The selected section again with the same settings, played afresh.
+    fn new_take(&mut self) {
+        let sec = &mut self.sections[self.sel];
+        sec.seed = sec.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     }
 
     /// Scale the whole UI. Ctrl +/- (egui's own zoom keys) change the setting too.
@@ -1181,21 +1406,25 @@ impl App {
             ui.label(egui::RichText::new("SONG").small().strong().color(DIM));
             ui.label(egui::RichText::new(format!("{} bars", self.sections.iter().map(|s| s.bars).sum::<u32>())).small().color(DIM));
             ui.add_space(10.0);
-            let b = egui::Button::new(egui::RichText::new("Describe the sound…").small().color(if self.desc_open { Color32::BLACK } else { TEXT }))
-                .fill(if self.desc_open { ACCENT } else { CARD });
-            if ui.add(b).on_hover_text("Say what you want in your own words (\"a laid-back 70s chorus with more ghost notes\") and the drummer's controls change to match").clicked() {
-                self.desc_open = !self.desc_open;
-            }
-            if !engine::PLUGIN {
-                if self.listen_job.is_some() {
-                    ui.add(egui::Spinner::new().size(12.0));
-                    ui.label(egui::RichText::new("Listening…").small().color(DIM));
-                } else if ui
-                    .add(egui::Button::new(egui::RichText::new("Listen to a song…").small().color(TEXT)).fill(CARD))
-                    .on_hover_text("Pick a recording (a mix, a demo without drums, or a bass stem). The drummer hears its tempo, sections and energy, and lays the song out to match.")
-                    .clicked()
-                {
-                    self.ask_file(ui.ctx(), Ask::Song);
+            if self.simple {
+                ui.label(egui::RichText::new("click a part to work on it").small().color(DIM));
+            } else {
+                let b = egui::Button::new(egui::RichText::new("Describe the sound…").small().color(if self.desc_open { Color32::BLACK } else { TEXT }))
+                    .fill(if self.desc_open { ACCENT } else { CARD });
+                if ui.add(b).on_hover_text("Say what you want in your own words (\"a laid-back 70s chorus with more ghost notes\") and the drummer's controls change to match").clicked() {
+                    self.desc_open = !self.desc_open;
+                }
+                if !engine::PLUGIN {
+                    if self.listen_job.is_some() {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(egui::RichText::new("Listening…").small().color(DIM));
+                    } else if ui
+                        .add(egui::Button::new(egui::RichText::new("Listen to a song…").small().color(TEXT)).fill(CARD))
+                        .on_hover_text("Pick a recording (a mix, a demo without drums, or a bass stem). The drummer hears its tempo, sections and energy, and lays the song out to match.")
+                        .clicked()
+                    {
+                        self.ask_file(ui.ctx(), Ask::Song);
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1210,24 +1439,28 @@ impl App {
                     self.sections.remove(self.sel);
                     self.sel = self.sel.min(self.sections.len() - 1);
                 }
-                if ui.small_button("Move right ▶").on_hover_text("Move the selected section later in the song").clicked() && self.sel + 1 < self.sections.len() {
-                    self.sections.swap(self.sel, self.sel + 1);
-                    self.sel += 1;
-                }
-                if ui.small_button("◀ Move left").on_hover_text("Move the selected section earlier in the song").clicked() && self.sel > 0 {
-                    self.sections.swap(self.sel, self.sel - 1);
-                    self.sel -= 1;
-                }
-                let paste = egui::Button::new("Paste settings").small();
-                if ui.add_enabled(self.clip.is_some(), paste)
-                    .on_hover_text("Give the selected section the copied settings (feel, fills, sliders, parts). Its length, time signature and hand edits stay.")
-                    .clicked()
-                    && let Some(p) = &self.clip {
-                        self.sections[self.sel].perf = Perf { natural: self.natural(), ..p.clone() };
+                if !self.simple {
+                    if ui.small_button("Move right ▶").on_hover_text("Move the selected section later in the song").clicked() && self.sel + 1 < self.sections.len() {
+                        self.sections.swap(self.sel, self.sel + 1);
+                        self.sel += 1;
                     }
-                if ui.small_button("Copy settings").on_hover_text("Copy the selected section's settings, to paste onto another section").clicked() {
-                    self.clip = Some(self.sections[self.sel].perf.clone());
-                    self.status = format!("Copied the {} settings", self.sections[self.sel].name);
+                    if ui.small_button("◀ Move left").on_hover_text("Move the selected section earlier in the song").clicked() && self.sel > 0 {
+                        self.sections.swap(self.sel, self.sel - 1);
+                        self.sel -= 1;
+                    }
+                    let paste = egui::Button::new("Paste settings").small();
+                    if ui.add_enabled(self.clip.is_some(), paste)
+                        .on_hover_text("Give the selected section the copied settings (feel, fills, sliders, parts). Its length, time signature and hand edits stay.")
+                        .clicked()
+                        && let Some(p) = &self.clip {
+                            let mut p = p.clone();
+                            p.play_as(&self.sections[self.sel].perf);
+                            self.sections[self.sel].perf = p;
+                        }
+                    if ui.small_button("Copy settings").on_hover_text("Copy the selected section's settings, to paste onto another section").clicked() {
+                        self.clip = Some(self.sections[self.sel].perf.clone());
+                        self.status = format!("Copied the {} settings", self.sections[self.sel].name);
+                    }
                 }
                 ui.add_space(8.0);
                 if ui.small_button("+ Add section").clicked() {
@@ -1341,6 +1574,37 @@ impl App {
                 }
             });
         });
+        self.genres(ui);
+        ui.add_space(4.0);
+        let genre = GENRES[self.genre];
+        for (i, _) in STYLES.iter().enumerate().filter(|(_, s)| s.genre == genre) {
+            self.drummer_card(ui, i);
+        }
+        self.about_drummer(ui);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("PRESETS").small().strong().color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let on = self.presets_open;
+                let b = egui::Button::new(egui::RichText::new("More presets…").small().color(if on { Color32::BLACK } else { TEXT })).fill(if on { ACCENT } else { CARD });
+                if ui.add(b).on_hover_text("A hundred ways to play the selected section, with any drummer").clicked() {
+                    self.presets_open = !on;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        self.quick_presets(ui);
+        self.my_presets(ui);
+        ui.add_space(10.0);
+        if ui.button("Apply this section's settings to every section").clicked() {
+            let perf = self.sections[self.sel].perf.clone();
+            for s in self.sections.iter_mut() {
+                s.perf = perf.clone();
+            }
+        }
+    }
+
+    fn genres(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             for (i, g) in GENRES.iter().enumerate() {
                 if ui.selectable_label(self.genre == i, *g).clicked() {
@@ -1348,28 +1612,27 @@ impl App {
                 }
             }
         });
-        ui.add_space(4.0);
-        let genre = GENRES[self.genre];
-        let mut pick = None;
-        for (i, s) in STYLES.iter().enumerate().filter(|(_, s)| s.genre == genre) {
-            let selected = i == self.style;
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click());
-            let p = ui.painter();
-            p.rect_filled(r, 8.0, if selected { CARD } else if resp.hovered() { Color32::from_rgb(0x2a, 0x2a, 0x2e) } else { PANEL });
-            if selected {
-                p.rect_stroke(r, 8.0, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
-            }
-            avatar(p, Pos2::new(r.left() + 30.0, r.center().y), 21.0, s);
-            p.text(Pos2::new(r.left() + 60.0, r.top() + 19.0), Align2::LEFT_CENTER, s.drummer, FontId::proportional(16.0), TEXT);
-            p.text(Pos2::new(r.left() + 60.0, r.top() + 39.0), Align2::LEFT_CENTER, s.tag, FontId::proportional(12.0), DIM);
-            if resp.clicked() {
-                pick = Some(i);
-            }
-            ui.add_space(4.0);
+    }
+
+    /// One drummer to click on.
+    fn drummer_card(&mut self, ui: &mut egui::Ui, i: usize) {
+        let (s, selected) = (&STYLES[i], i == self.style);
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click());
+        let p = ui.painter();
+        p.rect_filled(r, 8.0, if selected { CARD } else if resp.hovered() { Color32::from_rgb(0x2a, 0x2a, 0x2e) } else { PANEL });
+        if selected {
+            p.rect_stroke(r, 8.0, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
         }
-        if let Some(i) = pick {
+        avatar(p, Pos2::new(r.left() + 30.0, r.center().y), 21.0, s);
+        p.text(Pos2::new(r.left() + 60.0, r.top() + 19.0), Align2::LEFT_CENTER, s.drummer, FontId::proportional(16.0), TEXT);
+        p.text(Pos2::new(r.left() + 60.0, r.top() + 39.0), Align2::LEFT_CENTER, s.tag, FontId::proportional(12.0), DIM);
+        ui.add_space(4.0);
+        if resp.clicked() {
             self.set_style(i);
         }
+    }
+
+    fn about_drummer(&mut self, ui: &mut egui::Ui) {
         let s = self.st();
         ui.add_space(6.0);
         egui::Frame::new().fill(CARD).corner_radius(8.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
@@ -1386,12 +1649,13 @@ impl App {
                 }
             });
         });
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new("PRESETS — apply to the selected section").small().strong().color(DIM));
-        ui.add_space(4.0);
+    }
+
+    /// The drummer's six presets, for the selected section.
+    fn quick_presets(&mut self, ui: &mut egui::Ui) {
         let mut apply = None;
         egui::Grid::new("presets").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
-            for (i, pr) in s.presets.iter().enumerate() {
+            for (i, pr) in self.st().presets.iter().enumerate() {
                 let b = egui::Button::new(egui::RichText::new(pr.name).size(12.5)).min_size(Vec2::new(127.0, 30.0)).fill(CARD);
                 if ui.add(b).clicked() {
                     apply = Some(*pr);
@@ -1403,14 +1667,6 @@ impl App {
         });
         if let Some(pr) = apply {
             apply_preset(&mut self.sections[self.sel].perf, &pr);
-        }
-        self.my_presets(ui);
-        ui.add_space(10.0);
-        if ui.button("Apply this section's settings to every section").clicked() {
-            let perf = self.sections[self.sel].perf.clone();
-            for s in self.sections.iter_mut() {
-                s.perf = perf.clone();
-            }
         }
     }
 
@@ -1507,7 +1763,7 @@ impl App {
                 .on_hover_text("Time signature of this section");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("🎲  New take").on_hover_text("Same settings, a fresh performance").clicked() {
-                    sec.seed = sec.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    self.new_take();
                 }
             });
         });
@@ -1517,7 +1773,7 @@ impl App {
             ui.checkbox(&mut perf.count_in, "Count-in").on_hover_text("The first bar is four stick clicks");
             if !self.sections[sel].follow.is_empty() {
                 let perf = &mut self.sections[sel].perf;
-                ui.checkbox(&mut perf.follow_rhythm, "Follow rhythm").on_hover_text("The kick plays where the bass plays in the song you listened to (bars where the bass rests keep the drummer's own kick)");
+                ui.checkbox(&mut perf.follow_rhythm, "Play to the song").on_hover_text("The kick follows the bass and accents of the song you listened to, and the drummer gets louder, softer and stops along with it. Off: the drummer's own patterns");
             }
             let perf = &mut self.sections[sel].perf;
             ui.add_space(6.0);
@@ -1531,6 +1787,7 @@ impl App {
         let pad = (avail.y - 200.0).min(avail.x - 330.0).clamp(220.0, 380.0);
         let (style_swing16, style_tempo, song_tempo) = (self.st().swing16, self.st().tempo, self.tempo);
         let mut natural = self.natural();
+        let mut hats_fills = self.hats_fills();
         ui.horizontal(|ui| {
             let perf = &mut self.sections[sel].perf;
             xy_pad(ui, pad, &mut perf.complexity, &mut perf.loudness);
@@ -1575,14 +1832,20 @@ impl App {
                 slider_row(ui, "Humanize", &mut perf.humanize, 0.0..=1.0, "Tight", "Loose");
                 slider_row(ui, "Bar variation", &mut perf.variation, 0.0..=1.0, "Steady", "Restless");
                 slider_row(ui, "Dynamics", &mut perf.dynamics, 0.0..=1.0, "Even", "Wild");
-                ui.add_space(4.0);
+                ui.add_space(1.0);
                 ui.checkbox(&mut natural, "Natural playing (whole song)").on_hover_text(
                     "Accents, ghost notes and small changes from bar to bar like a real drummer's, and recorded claps, tambourine, shaker and congas. Songs made before version 0.11 open with this off, so they sound as they did",
                 );
+                ui.add_enabled_ui(natural, |ui| {
+                    ui.checkbox(&mut hats_fills, "New beats, hats and fills").on_hover_text(
+                        "For the whole song. Hi-hats stay mostly closed and open where a drummer would open them, and fills move around the kit with triplets, quick doubles and space. Works with Natural playing. Songs made before version 0.12 open with this off, so they sound as they did",
+                    );
+                });
             });
         });
         self.set_natural(natural);
-        ui.add_space(12.0);
+        self.set_hats_fills(hats_fills);
+        ui.add_space(4.0);
         // pattern view: the bar under the playhead (Follow), or any bar you step to
         let (a, b) = section_range(&self.sections, sel);
         let meter = self.sections[sel].meter;
@@ -1643,9 +1906,9 @@ impl App {
         ui.label(egui::RichText::new("DRUM SOUNDS").small().strong().color(DIM));
         ui.add_space(3.0);
         {
-            let (kit, loaded) = {
+            let (kit, loaded, builtin, studio) = {
                 let sh = self.engine.shared.lock().unwrap();
-                (sh.kit, sh.samples.as_ref().map(|k| k.name.clone()))
+                (sh.kit, sh.samples.as_ref().map(|k| k.name.clone()), sh.samples.as_ref().is_some_and(|k| k.builtin), sh.studio)
             };
             let status = self.sample_status.lock().unwrap().clone();
             ui.horizontal(|ui| {
@@ -1659,7 +1922,6 @@ impl App {
                 {
                     self.ask_file(ui.ctx(), Ask::SampleFolder);
                 }
-                let builtin = loaded.as_deref() == Some(samples::BUILTIN_NAME);
                 if loaded.is_some() && !builtin && ui.button("Use built-in kit").on_hover_text("The real drum kit that comes with Session Drummer").clicked() {
                     self.load_samples(None);
                     self.engine.shared.lock().unwrap().kit = 0;
@@ -1668,8 +1930,21 @@ impl App {
                     self.engine.shared.lock().unwrap().kit = 0;
                 }
             });
+            if builtin {
+                let mut pick = studio;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut pick, true, samples::STUDIO_NAME).on_hover_text("Close and room microphones, set up and tuned differently for every drummer");
+                    ui.selectable_value(&mut pick, false, "Classic Kit").on_hover_text("The kit from before 0.12, recorded from above. Older songs open with it.");
+                });
+                if pick != studio {
+                    self.set_studio(pick);
+                }
+            }
+            if loaded.as_deref() == Some(samples::STUDIO_NAME) {
+                ui.label(egui::RichText::new("Made from DRSKit by the DrumGizmo team (CC BY 4.0)").small().color(DIM));
+            }
             if loaded.as_deref().map(|n| n.contains("Salamander")).unwrap_or(false) {
-                let from = if loaded.as_deref() == Some(samples::BUILTIN_NAME) { "built in" } else { "from your sample folder" };
+                let from = if builtin { "built in" } else { "from your sample folder" };
                 ui.label(egui::RichText::new(format!("Salamander Drumkit by Alexander Holm (CC BY-SA 3.0), {from}")).small().color(DIM));
             }
             // closed hi-hat source
@@ -1724,6 +1999,11 @@ impl App {
             });
             ui.label(egui::RichText::new(synth::ERAS[era].blurb).small().color(DIM));
             sh.era = era;
+            let classic = sh.kit == 0 && sh.samples.as_ref().is_some_and(|s| s.builtin && !s.studio);
+            let mut clear = sh.clear;
+            ui.add_enabled(classic, egui::Checkbox::new(&mut clear, "Clearer low end, wider cymbals"))
+                .on_hover_text("Less rumble under the kick and more of what speakers can play. For the Classic Kit; songs from before 0.12 open with it off.");
+            sh.clear = clear;
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -2223,6 +2503,94 @@ impl App {
 
     /// "Find by pattern" (like EZdrummer's Tap2Find or Addictive Drums' Grid
     /// Search): draw a bar of kick and snare, get the closest drummers.
+    /// The preset library. It stays open while the song plays, to try one
+    /// preset after another on the selected section.
+    fn presets_window(&mut self, ctx: &egui::Context) {
+        if !self.presets_open {
+            return;
+        }
+        let mut open = true;
+        let mut pick: Option<&'static library::Preset> = None;
+        let st = self.st();
+        let section = self.sections[self.sel].name.clone();
+        egui::Window::new("Preset library")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(ctx.screen_rect().center() - Vec2::new(300.0, 240.0))
+            .show(ctx, |ui| {
+                ui.set_width(600.0);
+                ui.label(egui::RichText::new(format!("Click one to play the selected {section} that way, with {}. Undo takes it back.", st.drummer)).color(DIM).size(12.5));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.presets_search).hint_text("Search: shaker, half time, soft…").desired_width(230.0));
+                    if !self.presets_search.is_empty() && ui.small_button("Clear").clicked() {
+                        self.presets_search.clear();
+                    }
+                    if ui.button("Surprise me").on_hover_text("Pick any preset from the whole library").clicked() {
+                        let all: Vec<_> = library::LIBRARY.iter().enumerate().flat_map(|(g, (_, l))| l.iter().map(move |p| (g, p))).collect();
+                        let perf = &self.sections[self.sel].perf;
+                        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+                        let mut i = (Rng::new(seed).next() % all.len() as u64) as usize;
+                        if all[i].1.is_on(perf, st) {
+                            i = (i + 1) % all.len(); // something new every time
+                        }
+                        self.presets_group = all[i].0;
+                        self.presets_search.clear();
+                        pick = Some(all[i].1);
+                    }
+                });
+                ui.add_space(4.0);
+                let typed = self.presets_search.trim().to_string();
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (name, _)) in library::LIBRARY.iter().enumerate() {
+                        if ui.selectable_label(typed.is_empty() && self.presets_group == i, *name).clicked() {
+                            self.presets_group = i;
+                            self.presets_search.clear();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let shown: Vec<&'static library::Preset> = if typed.is_empty() {
+                    library::LIBRARY[self.presets_group].1.iter().collect()
+                } else {
+                    library::LIBRARY.iter().flat_map(|(g, l)| l.iter().filter(|p| p.matches(g, &typed))).collect()
+                };
+                if shown.is_empty() {
+                    ui.label(egui::RichText::new("Nothing matches. Try a drum, a feel or a part of the song.").color(DIM));
+                }
+                let perf = &self.sections[self.sel].perf;
+                egui::ScrollArea::vertical().id_salt("preset_library").auto_shrink([false, false]).max_height(270.0).min_scrolled_height(270.0).show(ui, |ui| {
+                    egui::Grid::new("preset_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                        for (i, pr) in shown.iter().enumerate() {
+                            let on = pr.is_on(perf, st);
+                            let mut text = egui::text::LayoutJob::default();
+                            text.append(pr.name, 0.0, egui::TextFormat::simple(FontId::proportional(14.0), if on { ACCENT } else { TEXT }));
+                            text.append(&format!("\n{}", pr.about), 0.0, egui::TextFormat::simple(FontId::proportional(11.5), DIM));
+                            let stroke = if on { Stroke::new(1.5_f32, ACCENT) } else { Stroke::NONE };
+                            let b = egui::Button::new(text).min_size(Vec2::new(288.0, 46.0)).fill(CARD).stroke(stroke);
+                            // names line up on the left
+                            let left = egui::Layout::top_down(egui::Align::Min);
+                            if ui.allocate_ui_with_layout(Vec2::new(288.0, 46.0), left, |ui| {
+                                ui.spacing_mut().button_padding.x = 12.0;
+                                ui.add(b)
+                            }).inner.clicked() {
+                                pick = Some(pr);
+                            }
+                            if i % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(pr) = pick {
+            pr.apply(&mut self.sections[self.sel].perf, st);
+            self.status = format!("{} on the {section}", pr.name);
+        }
+        self.presets_open = open;
+    }
+
     fn find_window(&mut self, ctx: &egui::Context) {
         if !self.find_open {
             return;
@@ -2376,6 +2744,21 @@ impl App {
                     ui.label(egui::RichText::new(&self.map_note).small().color(DIM));
                 }
                 ui.add_space(6.0);
+                // General MIDI has no half-open hat, so let people choose what it becomes
+                ui.horizontal(|ui| {
+                    ui.label("Half-open hat plays as");
+                    for (as_piece, name) in [(Piece::HatOpen, "Open hat"), (Piece::HatClosed, "Closed hat")] {
+                        let note = map[as_piece.idx()];
+                        if ui
+                            .selectable_label(map[Piece::HatHalf.idx()] == note, name)
+                            .on_hover_text("General MIDI has no half-open hi-hat. If another drum plug-in sounds too washy, choose Closed hat; if yours has a half-open note, set it below")
+                            .clicked()
+                        {
+                            map[Piece::HatHalf.idx()] = note;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
                 egui::Grid::new("map-grid").num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
                     for (i, p) in Piece::ALL.iter().enumerate() {
                         ui.label(p.label());
@@ -2416,7 +2799,7 @@ impl App {
                 let mut dup = Vec::new();
                 for a in Piece::ALL {
                     for b in Piece::ALL {
-                        if a.idx() < b.idx() && map[a.idx()] == map[b.idx()] && !matches!((a, b), (Piece::HatOpen, Piece::HatHalf)) {
+                        if a.idx() < b.idx() && map[a.idx()] == map[b.idx()] && !matches!((a, b), (Piece::HatOpen | Piece::HatClosed, Piece::HatHalf)) {
                             dup.push(format!("{} + {}", a.label(), b.label()));
                         }
                     }
@@ -2431,7 +2814,32 @@ impl App {
         self.map_open = open;
     }
 
+    fn zoom_box(&mut self, ui: &mut egui::Ui) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let pct = |z: f32| format!("{:.0}%", z * 100.0);
+            egui::ComboBox::from_id_salt("zoom").width(64.0).selected_text(pct(self.zoom)).show_ui(ui, |ui| {
+                for z in ZOOMS {
+                    ui.selectable_value(&mut self.zoom, z, pct(z));
+                }
+            })
+            .response
+            .on_hover_text("Make everything smaller to fit a laptop screen, or bigger. Ctrl + and Ctrl - work too.");
+            ui.label(egui::RichText::new("UI size").color(DIM));
+        });
+    }
+
     fn daw_bar(&mut self, ui: &mut egui::Ui) {
+        if self.simple {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("DONE?").small().strong().color(ACCENT));
+                if ui.button("Save whole song as MIDI…").on_hover_text("Opens in any music program, with any drum sounds").clicked() {
+                    self.export(ui.ctx(), true, false);
+                }
+                ui.label(egui::RichText::new(&self.status).small().color(DIM));
+                self.zoom_box(ui);
+            });
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("USE IN ANY DAW").small().strong().color(ACCENT));
             ui.add_space(6.0);
@@ -2466,14 +2874,15 @@ impl App {
                      (Logic and Ableton call MIDI note 24 \"C0\"; REAPER calls it C1.)",
                 );
             } else {
-                ui.label(egui::RichText::new("Live MIDI out").color(DIM));
+                self.pads_menu(ui);
+                ui.label(egui::RichText::new("MIDI out").color(DIM));
                 let label = match &self.port {
                     PortChoice::Off => "Off".to_string(),
                     PortChoice::Virtual => "Session Drummer Out (virtual)".to_string(),
                     PortChoice::Port(n) => n.clone(),
                 };
                 let mut choice = self.port.clone();
-                let r = egui::ComboBox::from_id_salt("port").width(220.0).selected_text(label).show_ui(ui, |ui| {
+                let r = egui::ComboBox::from_id_salt("port").width(90.0).truncate().selected_text(label).show_ui(ui, |ui| {
                     ui.selectable_value(&mut choice, PortChoice::Off, "Off");
                     if cfg!(unix) {
                         ui.selectable_value(&mut choice, PortChoice::Virtual, "Session Drummer Out (virtual)");
@@ -2490,22 +2899,30 @@ impl App {
                     let _ = self.engine.midi.send(MidiMsg::SetPort(choice));
                 }
 }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let pct = |z: f32| format!("{:.0}%", z * 100.0);
-                egui::ComboBox::from_id_salt("zoom").width(64.0).selected_text(pct(self.zoom)).show_ui(ui, |ui| {
-                    for z in ZOOMS {
-                        ui.selectable_value(&mut self.zoom, z, pct(z));
-                    }
-                })
-                .response
-                .on_hover_text("Make everything smaller to fit a laptop screen, or bigger. Ctrl + and Ctrl - work too.");
-                ui.label(egui::RichText::new("UI size").color(DIM));
-            });
+            self.zoom_box(ui);
         });
         let midi = if engine::PLUGIN {
             "MIDI out: to the host (channel 10)".to_string()
         } else {
             self.engine.midi_status.lock().unwrap().clone()
+        };
+        // the pads: which kit is connected and what it last played
+        let midi = {
+            let sh = self.engine.shared.lock().unwrap();
+            match (&sh.pads.connected, sh.pads.last) {
+                (Some(n), last) => {
+                    // show hits as they come, also while the song is stopped
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+                    let n = n.split(':').next().unwrap_or(n);
+                    let hit = match last {
+                        Some((_, Some(p))) => format!("last pad: {}", p.label()),
+                        Some((note, None)) => format!("last pad sent note {note}, which has no drum here"),
+                        None => "hit a pad to play".into(),
+                    };
+                    format!("{n} connected, {hit}    ·    {midi}")
+                }
+                _ => midi,
+            }
         };
         let msg = if self.status.is_empty() { midi } else { format!("{}    ·    {}", self.status, midi) };
         ui.label(egui::RichText::new(msg).small().color(DIM));
@@ -2899,6 +3316,8 @@ fn cue_note_name(i: usize) -> String {
 }
 
 pub fn style(ctx: &egui::Context) {
+    // or egui swaps in its own light look when the desktop is set to light
+    ctx.set_theme(egui::Theme::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
     v.window_fill = PANEL;
@@ -2923,6 +3342,19 @@ pub fn style(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows and macOS report their own light or dark setting after the
+    /// window opens; the program is drawn for dark only.
+    #[test]
+    fn stays_dark_on_a_light_desktop() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let light = egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() };
+        let _ = ctx.run(light, |ctx| {
+            assert!(ctx.style().visuals.dark_mode);
+            assert_eq!(ctx.style().visuals.panel_fill, BG);
+        });
+    }
 
     #[test]
     fn cue_note_names() {

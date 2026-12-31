@@ -1,0 +1,37 @@
+name: Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        # Git Bash: -eo pipefail, so a failing tool isn't hidden by tee
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit tests
+        run: cargo test --release -p session-drummer
+      - name: Build VST3 + CLAP
+        run: cargo xtask bundle session_drummer_plugin --release
+      - name: Load and run every VST3 with pluginval
+        run: |
+          curl -sSLo pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip
+          # the runner's Git Bash has no unzip; Windows' own tar opens zips
+          /c/Windows/System32/tar.exe -xf pluginval.zip
+          ./pluginval.exe --strictness-level 5 --skip-gui-tests --validate-in-process \
+            --validate "target/bundled/Session Drummer.vst3" | tee pluginval-windows.txt
+          grep -q SUCCESS pluginval-windows.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-logs
+          path: |
+            pluginval-windows.txt
+            tests/snapshots/*.diff.png
+          if-no-files-found: ignore

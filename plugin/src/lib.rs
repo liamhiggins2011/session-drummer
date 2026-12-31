@@ -169,8 +169,30 @@ struct SessionDrummer<const KIND: u8> {
     listen_was_playing: bool,
 }
 
+/// Keep the plug-in's code in memory once it has been used. Our threads (loading a kit,
+/// MIDI out) can outlive the last instance, and Windows
+/// unloads a DLL under them: the host then crashes in code that is gone.
+#[cfg(windows)]
+fn stay_loaded() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags: u32, address: *const std::ffi::c_void, module: *mut *mut std::ffi::c_void) -> i32;
+    }
+    const PIN: u32 = 1;
+    const FROM_ADDRESS: u32 = 4;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut module = std::ptr::null_mut();
+        // SAFETY: the address is a function in this DLL, and `module` outlives the call
+        let ok = unsafe { GetModuleHandleExW(PIN | FROM_ADDRESS, stay_loaded as *const std::ffi::c_void, &mut module) };
+        debug_assert_ne!(ok, 0);
+    });
+}
+
 impl<const KIND: u8> Default for SessionDrummer<KIND> {
     fn default() -> Self {
+        #[cfg(windows)]
+        stay_loaded();
         Self {
             params: Arc::new(DrummerParams::new()),
             shared: Arc::new(Mutex::new(Shared::new())),
@@ -505,6 +527,13 @@ impl<const KIND: u8> Plugin for SessionDrummer<KIND> {
             if !song.is_empty() && song != self.restored {
                 if song == UNTOUCHED_BEFORE_NATURAL {
                     app.set_natural(false);
+                    app.set_hats_fills(false);
+                    app.set_clear(false);
+                    app.set_studio(false);
+                } else if song == UNTOUCHED_BEFORE_HATS_FILLS {
+                    app.set_hats_fills(false);
+                    app.set_clear(false);
+                    app.set_studio(false);
                 } else if let Ok(saved) = serde_json::from_str::<ui::Saved>(&song) {
                     app.restore(&saved);
                 }
@@ -679,16 +708,23 @@ pub enum HostTask {
 /// Stands in for the song of a project where the drummer was never touched
 /// and that was saved before 0.11 (see `mark_untouched`).
 const UNTOUCHED_BEFORE_NATURAL: &str = "untouched before 0.11";
+/// The same for 0.11, before the 0.12 hi-hats and fills.
+const UNTOUCHED_BEFORE_HATS_FILLS: &str = "untouched before 0.12";
 
 /// A drummer nobody changed saves no song and opens with the starting one.
 /// New songs start with "Natural playing" on, so in a project from before
-/// 0.11 that would change how it sounds: mark it, to open with it off.
+/// 0.11 that would change how it sounds: mark it, to open with it off. The
+/// 0.12 hi-hats and fills likewise.
 fn mark_untouched(state: &mut PluginState) {
     let mut v = state.version.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
-    let before = (v.next().unwrap_or(0), v.next().unwrap_or(0)) < (0, 11);
+    let mark = match (v.next().unwrap_or(0), v.next().unwrap_or(0)) {
+        v if v < (0, 11) => UNTOUCHED_BEFORE_NATURAL,
+        v if v < (0, 12) => UNTOUCHED_BEFORE_HATS_FILLS,
+        _ => return,
+    };
     if let Some(song) = state.fields.get_mut("song")
-        && before && song == "\"\"" {
-            *song = format!("\"{UNTOUCHED_BEFORE_NATURAL}\"");
+        && song == "\"\"" {
+            *song = format!("\"{mark}\"");
         }
 }
 
@@ -720,4 +756,45 @@ fn set_reaper_tempo(bpm: f32) {
         // SAFETY: called on REAPER's main thread; a null project is the current one
         unsafe { set(std::ptr::null_mut(), bpm.clamp(40.0, 240.0) as f64, true) };
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static REMOVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl<const KIND: u8> Drop for SessionDrummer<KIND> {
+    fn drop(&mut self) {
+        REMOVED.with(|n| n.set(n.get() + 1));
+    }
+}
+
+/// The editor used to keep its own instance alive, so a removed plug-in never
+/// went away (and crashed Windows hosts).
+#[test]
+fn a_removed_plugin_is_gone() {
+    use nih_plug::wrapper::{clap::Wrapper as Clap, vst3::Wrapper as Vst3};
+    drop(Vst3::<SessionDrummer<INSTRUMENT>>::new());
+    assert_eq!(REMOVED.with(|n| n.get()), 1, "VST3");
+
+    unsafe extern "C" fn no_extension(_: *const nih_plug::wrapper::clap::clap_host, _: *const std::ffi::c_char) -> *const std::ffi::c_void {
+        std::ptr::null()
+    }
+    unsafe extern "C" fn nothing(_: *const nih_plug::wrapper::clap::clap_host) {}
+    let host = nih_plug::wrapper::clap::clap_host {
+        clap_version: nih_plug::wrapper::clap::CLAP_VERSION,
+        host_data: std::ptr::null_mut(),
+        name: c"test".as_ptr(),
+        vendor: c"".as_ptr(),
+        url: c"".as_ptr(),
+        version: c"".as_ptr(),
+        get_extension: Some(no_extension),
+        request_restart: Some(nothing),
+        request_process: Some(nothing),
+        request_callback: Some(nothing),
+    };
+    // SAFETY: `host` outlives the wrapper
+    drop(unsafe { Clap::<SessionDrummer<INSTRUMENT>>::new(&host) });
+    assert_eq!(REMOVED.with(|n| n.get()), 2, "CLAP");
 }

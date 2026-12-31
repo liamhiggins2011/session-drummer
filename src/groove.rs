@@ -237,9 +237,22 @@ pub struct Perf {
     /// before 0.11, which keep playing exactly as they did.
     #[serde(default)]
     pub natural: bool,
+    /// Hi-hats, fills and beats played the 0.12 way (`hands.rs`,
+    /// `beats.rs`), on top of `natural`. For the whole song; absent (off) in songs from before 0.12.
+    #[serde(default)]
+    pub hats_fills: bool,
 }
 
 impl Perf {
+    /// Take over how another section's song is played: the switches that hold
+    /// for a whole song rather than one section.
+    pub fn play_as(&mut self, other: &Perf) {
+        (self.natural, self.hats_fills) = (other.natural, other.hats_fills);
+    }
+    /// Are the 0.12 hi-hats and fills in use?
+    pub fn new_hands(&self) -> bool {
+        self.natural && self.hats_fills
+    }
     pub fn for_style(s: &Style) -> Perf {
         Perf {
             complexity: 0.45,
@@ -266,6 +279,7 @@ impl Perf {
             swing16: None,
             follow_rhythm: false,
             natural: true,
+            hats_fills: true,
         }
     }
 }
@@ -1283,10 +1297,22 @@ pub struct Section {
     /// bit s = step s. Used when `Perf::follow_rhythm` is on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follow: Vec<u32>,
+    /// For each heard bar, the steps where the song clearly wants a kick and
+    /// the steps it clearly leaves empty (bit s = step s). When there, the
+    /// kick is `beats::with_song` instead of `follow`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nudge: Vec<[u16; 2]>,
     /// Bars (0-based, within the section) where the heard song ends a
     /// phrase; the drummer's mid-section fills go there instead of every 4.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phrase_ends: Vec<u32>,
+    /// How much louder or softer than the section each heard bar is (dB), and
+    /// the beats where the band stops (bit b = beat b). With
+    /// `Perf::follow_rhythm` the drummer swells and stops along.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rests: Vec<u8>,
 }
 
 /// The MIDI note each drum is sent on (index = `Piece::idx`).
@@ -1696,13 +1722,22 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
         let ki = vary(perf.kick_snare.var, cx);
         // Real drummers rarely play the same bar twice: odd bars borrow a
         // neighbouring kick figure, more often the more restless they are.
-        let kv = if bar % 2 == 1 && rng.chance(perf.variation * 0.8) {
+        // Two-bar beats already do, so those borrow less.
+        let borrow = if perf.new_hands() && meter == Meter::Four { 0.35 } else { 0.8 };
+        let kv = if bar % 2 == 1 && rng.chance(perf.variation * borrow) {
             if ki < 4 && (ki == 0 || rng.chance(0.5)) { ki + 1 } else { ki - 1 }
         } else {
             ki
         };
         let hv = (perf.hihat.var as usize + if cx > 0.8 { 1 } else { 0 }).min(4);
-        let (kick, snare, _) = meter_patterns(style, meter, ki, kv, hv);
+        let (kick, snare) = if perf.new_hands() && meter == Meter::Four {
+            // two bars asked and answered; in half time each takes two bars
+            let half = if perf.feel == TimeFeel::Half { bar / 2 } else { bar } % 2;
+            beats::bar(style, ki, kv, half as usize)
+        } else {
+            let (kick, snare, _) = meter_patterns(style, meter, ki, kv, hv);
+            (kick, snare)
+        };
         let (kick, snare) = (kick.as_str(), snare.as_str());
         // end-of-phrase pickup into the next bar
         if follow.is_none() && fill_from == n && bar % 4 == 3 && rng.chance(perf.variation * (0.3 + 0.5 * loud)) {
@@ -1813,6 +1848,13 @@ fn groove_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, bar: u32,
                 // the foot closes the hat: a soft "chick" under the next stroke
                 b.hit(s, Piece::HatPedal, 46.0 + 14.0 * loud);
                 was_open = false;
+            }
+            if perf.new_hands() {
+                let who = style.drummer.bytes().fold(0x0f007u64, |h, c| h.wrapping_mul(31).wrapping_add(c as u64));
+                let piece = hands::hat(style, perf, meter, who, bar, s, c);
+                was_open = piece == Piece::HatOpen;
+                b.hit(s, piece, v);
+                continue;
             }
             let hat_open = (perf.hat_open + (loud - 0.6).max(0.0) * 0.8).min(1.0);
             // The foot on the pedal never holds perfectly still: it eases looser
@@ -2118,8 +2160,8 @@ fn fill_bar(style: &Style, perf: &Perf, meter: Meter, rng: &mut Rng, from: usize
 /// crash) may ask for the same drum on the same 16th. A drummer plays it once,
 /// so keep the loudest. Flam grace notes (negative offset) are kept.
 fn dedupe(hits: &mut Vec<(u8, Piece, f32, i16)>) {
-    hits.sort_by(|a, b| (a.0, a.1.idx(), a.3 < 0).cmp(&(b.0, b.1.idx(), b.3 < 0)).then(b.2.partial_cmp(&a.2).unwrap()));
-    hits.dedup_by(|later, first| later.0 == first.0 && later.1 == first.1 && (later.3 < 0) == (first.3 < 0));
+    hits.sort_by(|a, b| (a.0, a.1.idx(), a.3 < 0, a.3.max(0)).cmp(&(b.0, b.1.idx(), b.3 < 0, b.3.max(0))).then(b.2.partial_cmp(&a.2).unwrap()));
+    hits.dedup_by(|later, first| later.0 == first.0 && later.1 == first.1 && (later.3 == first.3 || later.3 < 0 && first.3 < 0));
 }
 
 /// Deterministic hash of an integer to -1..1.
@@ -2156,6 +2198,12 @@ fn china_style(style: &Style) -> bool {
 mod pocket;
 #[path = "natural.rs"]
 mod natural;
+#[path = "hands.rs"]
+mod hands;
+#[path = "library.rs"]
+pub mod library;
+#[path = "beats.rs"]
+mod beats;
 
 fn pocket_for(genre: &str) -> &'static pocket::Pocket {
     pocket::POCKETS.iter().find(|p| p.genre == genre).unwrap_or(&pocket::POCKETS[0])
@@ -2331,6 +2379,12 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
             // phrases end every 4 bars, or where the heard song ends them
             let phrase_end = if sec.phrase_ends.is_empty() { (bar + 1) % 4 == 0 } else { sec.phrase_ends.contains(&bar) };
             let follow = (perf.follow_rhythm && !sec.follow.is_empty()).then(|| sec.follow[bar as usize % sec.follow.len()]).filter(|&m| m != 0);
+            let follow = if perf.follow_rhythm && meter == Meter::Four && !sec.nudge.is_empty() {
+                let level = vary(perf.kick_snare.var, perf.complexity);
+                Some(beats::with_song(style, level, bar as usize % 2, sec.nudge[bar as usize % sec.nudge.len()]))
+            } else {
+                follow
+            };
             // fill decision
             let mut fill_from = n;
             if last && perf.fills > 0.12 {
@@ -2381,7 +2435,13 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                         groove_bar(style, perf, meter, &mut rng, bar, fill_from, follow, &mut b);
                     }
                     if fill_from < n {
-                        fill_bar(style, perf, meter, &mut rng, fill_from, if last { trend } else { 0.0 }, &mut b);
+                        let trend = if last { trend } else { 0.0 };
+                        // 6/8 and friends fill in their own threes
+                        if perf.new_hands() && g == 4 {
+                            hands::fill_bar(style, perf, meter, &mut rng, fill_from, trend, tempo, &mut b);
+                        } else {
+                            fill_bar(style, perf, meter, &mut rng, fill_from, trend, &mut b);
+                        }
                     }
                     // crash at the start of a new section
                     if bar == 0 && si > 0 && perf.cymbals.on && perf.crash_entry {
@@ -2400,6 +2460,10 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
             }
             two_hands(&mut hits);
             dedupe(&mut hits);
+            if perf.follow_rhythm && let Some(&r) = sec.rests.get(bar as usize).filter(|&&r| r != 0) {
+                hits.retain(|h| r >> (h.0 as usize / g).min(7) & 1 == 0);
+            }
+            let swell = if perf.follow_rhythm { sec.level.get(bar as usize).map_or(1.0, |db| 1.0 + 0.03 * db) } else { 1.0 };
             apply_edits(&mut hits, &sec.edits, bar, n, loud_scale);
             prev_fill = fill_from < n;
             let bar_tick = start + bar * bar_len;
@@ -2410,7 +2474,8 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 let mut t = (bar_tick + s * STEP) as f32 + off;
                 // 6/8 already lilts in threes; swing only straight meters
                 let swung = !meter.compound() && if swing16 { s % 2 == 1 } else { s % 4 == 2 };
-                if swung {
+                // (strokes between the 16ths, like a triplet fill, are placed already)
+                if swung && off <= 0.0 {
                     t += perf.swing * if swing16 { 40.0 } else { 80.0 };
                 }
                 t += perf.push * 10.0;
@@ -2451,7 +2516,7 @@ pub fn render_song_at(style: &Style, sections: &[Section], tempo: f32) -> Vec<Ev
                 t += jit * spread * 0.7 * (0.15 + 0.85 * perf.humanize);
                 // dynamics: hats breathe across the bar, phrases lean into the
                 // downbeat, and the last bar builds toward the next section
-                let mut v = vel;
+                let mut v = vel * swell;
                 let dynr = 0.4 + 1.2 * perf.dynamics;
                 if matches!(piece, Piece::HatClosed | Piece::HatOpen | Piece::HatHalf | Piece::Ride) {
                     // a steady stick pattern: the same accent shape each beat,
@@ -2593,7 +2658,7 @@ mod tests {
                 if i == 4 {
                     perf.ending = Ending::Stop;
                 }
-                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new(), follow: Vec::new(), phrase_ends: Vec::new() }
+                Section { name: n.to_string(), bars: 4 + i as u32, perf, seed: 100 + i as u64, meter, edits: Vec::new(), follow: Vec::new(), nudge: Vec::new(), phrase_ends: Vec::new(), level: Vec::new(), rests: Vec::new() }
             })
             .collect()
     }
@@ -2705,6 +2770,39 @@ mod tests {
             }
         }
         assert_eq!(h, 0xd64f_3dd0_397d_625c, "{h:#x}");
+    }
+
+    /// Songs made in 0.11 have "Natural playing" but not the newer hats and
+    /// fills, and must keep playing what they played, note for note.
+    #[test]
+    fn songs_from_0_11_play_exactly_as_before() {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |x: u32| h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        for st in STYLES {
+            for m in Meter::ALL {
+                for (cx, loud, fills, var) in [(0.2, 0.3, 0.3, 0.2), (0.5, 0.6, 0.6, 0.5), (0.95, 0.95, 0.95, 1.0)] {
+                    let secs = song(st, m, |p| {
+                        (p.complexity, p.loudness, p.fills, p.variation) = (cx, loud, fills, var);
+                        p.perc.on = true;
+                    });
+                    let secs: Vec<Section> = secs
+                        .iter()
+                        .map(|s| {
+                            let mut j = serde_json::to_value(s).unwrap();
+                            j["perf"].as_object_mut().unwrap().remove("hats_fills");
+                            serde_json::from_value(j).unwrap()
+                        })
+                        .collect();
+                    assert!(secs.iter().all(|s| s.perf.natural));
+                    for e in render_song_at(st, &secs, st.tempo) {
+                        eat(e.tick);
+                        eat(e.piece.idx() as u32);
+                        eat(e.vel as u32);
+                    }
+                }
+            }
+        }
+        assert_eq!(h, 0x1431_13a8_9e2f_4bf3, "{h:#x}");
     }
 
     /// Same settings give the same performance (DAW projects reload identically).
